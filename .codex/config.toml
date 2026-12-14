@@ -1,0 +1,28 @@
+# Project-scoped Codex configuration. Keep concurrency low to conserve usage.
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 3
+
+[agents.product_manager]
+description = "Product discovery, requirements, user stories, acceptance criteria, and backlog planning."
+config_file = "agents/product-manager.toml"
+
+[agents.architect]
+description = "System architecture, Android/backend boundaries, data models, API contracts, and ADRs."
+config_file = "agents/architect.toml"
+
+[agents.android_developer]
+description = "Android Kotlin and Jetpack Compose implementation and tests. Only assigned Android scope."
+config_file = "agents/android-developer.toml"
+
+[agents.backend_developer]
+description = "Python FastAPI backend, Steam integration, persistence, API contracts, and tests."
+config_file = "agents/backend-developer.toml"
+
+[agents.game_researcher]
+description = "Research achievement data and permitted guide sources, reliability, attribution, and coverage."
+config_file = "agents/game-researcher.toml"
+
+[agents.qa_reviewer]
+description = "Independent review for correctness, security, tests, regressions, and acceptance criteria."
+config_file = "agents/qa-reviewer.toml"
