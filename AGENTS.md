@@ -15,6 +15,7 @@ Read `PROJECT_SPEC.md` and `ROADMAP.md` before project work.
 - Steam credentials and API keys remain server-side.
 - Never ask for or store a user's Steam password.
 - Automatic sync means app-open sync plus best-effort periodic WorkManager sync, not real-time guarantees.
+- Phase 1 development starts with mocked Steam/OpenID responses only. Explicit human approval is required before creating API keys, connecting external accounts, or making any live Steam/OpenID request.
 - Human approval is required for architecture changes, new production dependencies, scope changes, and merges to main.
 
 ## Agent collaboration
@@ -74,5 +75,6 @@ Until implementation is explicitly approved:
 - Do not create Android/backend source code.
 - Do not install dependencies or provision cloud services.
 - Do not create API keys or connect external accounts.
+- Do not make live Steam/OpenID requests. These require explicit, separate human approval, even after implementation is approved.
 - Do not scrape/download third-party guide content.
 - You may inspect documentation, refine specs, create diagrams, identify risks, and propose decisions.

@@ -1,0 +1,36 @@
+package com.platinumtracker.app
+
+import android.app.Application
+import com.platinumtracker.app.core.database.DatabaseModule
+import com.platinumtracker.app.core.network.NetworkModule
+import com.platinumtracker.app.home.data.HealthRepositoryImpl
+import com.platinumtracker.app.home.ui.HomeViewModelFactory
+import com.platinumtracker.app.games.data.GameCatalogRepositoryImpl
+import com.platinumtracker.app.games.ui.GameCatalogViewModelFactory
+import com.platinumtracker.app.achievements.data.AchievementCatalogRepositoryImpl
+import com.platinumtracker.app.achievements.ui.AchievementCatalogViewModelFactory
+
+class TrackerApplication : Application() {
+    val homeViewModelFactory: HomeViewModelFactory by lazy {
+        val database = DatabaseModule.create(this)
+        val healthApi = NetworkModule.createHealthApi()
+        HomeViewModelFactory(
+            HealthRepositoryImpl(
+                healthApi = healthApi,
+                healthDao = database.backendHealthDao(),
+            ),
+        )
+    }
+
+    val gameCatalogViewModelFactory: GameCatalogViewModelFactory by lazy {
+        GameCatalogViewModelFactory(
+            GameCatalogRepositoryImpl(NetworkModule.createGameCatalogApi()),
+        )
+    }
+
+    val achievementCatalogViewModelFactory: AchievementCatalogViewModelFactory by lazy {
+        AchievementCatalogViewModelFactory(
+            AchievementCatalogRepositoryImpl(NetworkModule.createAchievementCatalogApi()),
+        )
+    }
+}

@@ -1,0 +1,9 @@
+# ADR-007: Minimize data and operate within zero-budget constraints
+
+**Status:** Accepted
+
+Retrieve Steam data at the user's request. App-open and manual sync remain available; periodic background sync requires explicit opt-in, is disabled by default, and can be revoked in Settings. The backend records consent and rejects background requests after revocation; the app cancels WorkManager scheduling and in-flight background sync. Keep the Steam API key and session secrets server-side. Publish stored data, retention/deletion behavior, and storage country before collecting account data. `DELETE /api/v1/account` disables the account, revokes all sessions, cancels all sync immediately, then deletes user-specific Steam-derived data synchronously where possible. If deletion is pending, retry at service startup and hourly; complete it within 30 days. Retain only minimal non-identifying operational logs for 30 days. Develop locally with mocked Steam responses, SQLite, and secrets in an ignored local environment file. Do not create external services or assume paid dependencies for the MVP. Recheck Valve's terms before launch.
+
+**Consequence:** Implementation must enforce consent checks before background calls, immediate processing stop on revocation/deletion, and deletion completion before the delete endpoint returns success. Any later hosted service, production dependency, storage-location change, or budget/scope change still requires human approval.
+
+**External activity gate:** Use mocked provider responses during Phase 1. Explicit human approval is required before creating API keys, connecting external accounts, or making live Steam/OpenID requests. Live validation and guide-source rights review must be recorded before real external integration; guide retrieval/reuse is not authorized by validation alone.

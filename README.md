@@ -8,6 +8,8 @@ This starter contains the initial product specification, agent working agreement
 - `ROADMAP.md` — phased delivery plan.
 - `.codex/config.toml` — project-scoped Codex multi-agent configuration.
 - `.codex/agents/*.toml` — specialist agent definitions.
+- `docs/decisions/ADR-*.md` — accepted MVP architecture decision records.
+- `docs/phase0-validation-checklist.md` — local callback, pending Steam API, and guide-rights checks for the pilot games.
 
 ## Getting started
 1. Extract this archive into a new project folder.

@@ -1,0 +1,4 @@
+# Android NDK and capture outputs not covered by the root ignore rules.
+.externalNativeBuild/
+.cxx/
+captures/

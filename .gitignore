@@ -1,0 +1,43 @@
+# Local Python environments, bytecode, test and coverage artifacts
+**/.venv/
+**/venv/
+**/__pycache__/
+*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.coverage
+**/.coverage.*
+**/htmlcov/
+**/coverage.xml
+
+# Gradle, Kotlin and Android generated/local state
+**/.gradle/
+**/.kotlin/
+**/build/
+local.properties
+*.iml
+**/.idea/
+
+# Local environment files and credentials
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Operating system and editor temporary files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*.tmp
+*.temp
+*.log
+*.bak
+*.orig
+*.rej
+*~
