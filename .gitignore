@@ -28,6 +28,13 @@ local.properties
 *.p12
 *.pfx
 
+# Local HTTPS development certificates and private keys
+/backend/dev-certs/
+/android/app/src/debug/res/raw/local_dev_ca.pem
+**/rootCA-key.pem
+**/*-key.pem
+**/*.key
+
 # Operating system and editor temporary files
 .DS_Store
 Thumbs.db

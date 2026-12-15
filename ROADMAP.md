@@ -30,6 +30,9 @@ Deliver a thin vertical slice before expanding. Start with mocked provider respo
 
 **Exit:** mocked end-to-end flows and acceptance criteria pass; no API key, external account, or live request has been used.
 
+### M1 - Local HTTPS
+**Status: Complete.** Android debug connects to `https://10.0.2.2:8000/` and trusts only the local development CA; cleartext is disabled in all variants. The backend uses Uvicorn native TLS. Follow the [local HTTPS setup](docs/local-https-development.md) for certificate generation, renewal, and CA changes. Production certificates and hosting are outside M1.
+
 ## Pre-integration validation and approval gate
 Before real external integration, obtain explicit human approval to perform the proposed live validation. Then validate current Steam Web API/OpenID behavior and access limitations, and manually review retrieval/reuse rights for candidate guide sources. Record evidence, inaccessible cases, and permitted use in the pilot checklist. Creating API keys, connecting external accounts, and making live requests each require explicit approval. Do not proceed to real provider integration until validation results and a separate integration approval are recorded.
 
