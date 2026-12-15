@@ -1,6 +1,6 @@
 # Platinum Tracker — Initial Product & Technical Specification
 
-**Version:** 0.2 | **Status:** Planning only | **Product direction consolidated:** 2026-12-14
+**Version:** 0.2 | **Status:** Active development | **Product direction consolidated:** 2026-12-14
 
 ## 1. Product vision
 Platinum Tracker helps Steam players complete games to 100% by combining their Steam library and achievement progress with structured, curated achievement guides.
@@ -18,9 +18,9 @@ The product direction in §14 records additional product-owner requirements and 
 | Guide model | Curated, structured, step-by-step |
 | Sources | Mixed: Steam Community guides, game wikis, IGN and other credible sources |
 | Guide language | English for MVP |
-| Sync | Automatic on app open plus periodic background sync |
-| Sync behavior | Synchronous backend request; 15-minute per-user cooldown; one explicit manual bypass per cooldown window |
-| Background sync consent | Opt-in, disabled by default; revocable in Settings. App-open and manual sync remain available without it. |
+| Steam sync | Synchronization can be triggered by app opening, adding a game to Tracking, or explicitly requesting a per-game refresh. |
+| Sync behavior | Synchronous backend request; 30-second overall budget, 5-second per-call timeout, at most one transient retry, 15-minute per-user cooldown and one manual per-game bypass per window |
+| Sync scope | Full accessible Library is separate from the Tracking List; achievement sync is limited to tracked supported pilot games |
 | App session | Single-use 2-minute handoff; opaque session expires after 30 days; Android token stored in Keystore-backed encrypted storage |
 | Development | Supervised; human approval before implementation milestones and merges |
 | Budget | Zero-cost tools/services where feasible |
@@ -40,11 +40,11 @@ This table describes the current project baseline. New requirements and ideas ca
 - Show game name, app ID, playtime when available, and permitted artwork.
 - Explain when private profile/game details prevent retrieval.
 - Keep Steam Web API credentials on the backend only.
-- Disconnect revokes the app session and stops account processing immediately; delete user-specific Steam-derived data within 30 days.
+- The MVP has no separate account or Steam disconnect operation. Logout revokes only the current application session and preserves the account and all stored data. Account deletion immediately disables the account, revokes all sessions, cancels further processing, and deletes `manual_achievement_state`, `guide_step_progress`, detailed guide-progress operation history, guide-progress idempotency records, and server-side pending guide-progress operations before responding. Remaining Steam-derived data may use pending cleanup for no more than 30 days.
 
 **Initial limitation:** support publicly accessible Steam profile/game details first. Do not promise access to private libraries.
 
-**Pilot game scope (Phase 0):** four candidate titles exercise varied guide and achievement workflows. Their Steam store pages list Steam achievements; this does not guarantee that the Web API will return a usable schema or player state. Validate each through permitted API checks before implementation commitments. Record inaccessible cases rather than silently substituting assumptions.
+**Supported game scope:** the complete accessible Steam Library may contain games beyond the pilot. Full achievement and achievement-guide support is initially limited to four pilot titles. Their Steam store pages list Steam achievements; this does not guarantee that the Web API will return a usable schema or player state. Validate each through permitted API checks before live integration. Record inaccessible cases rather than silently substituting assumptions. Other owned games remain visible with the label **Not yet supported** and are never sent for achievement synchronization or offered achievement guides. Any owned Library game may be added to Tracking, including unsupported games. Supported-catalog expansion is gradual.
 
 | Candidate | Steam App ID | Pilot purpose |
 |---|---:|---|
@@ -55,15 +55,15 @@ This table describes the current project baseline. New requirements and ideas ca
 
 The pilot validates integration and curation effort; it does not promise a complete guide for every achievement. Set guide coverage targets only after measuring review effort and rights clearance. See the [Phase 0 validation checklist](docs/phase0-validation-checklist.md); all endpoint and source-rights checks remain pending.
 
-**MVP sync scope:** app-open or opted-in background sync refreshes the accessible library first, then achievements for owned pilot App IDs 620, 413150, 1145360, and 105600 in that order. A user may explicitly request one owned game at a time; that request refreshes only that game and never fans out.
+**MVP sync scope:** on app open, refresh and persist the complete accessible Library and then synchronize achievements only for tracked supported games. Adding a supported game to Tracking requests sync for that game; adding an unsupported game does not make a Steam request. Pull-to-refresh synchronizes only the selected tracked supported game. Other triggers do not make Steam requests. The 30-second budget includes Library refresh; global run outcomes and individual item outcomes are defined separately in ADR-004/005.
 
 ### Achievement tracker
 - Retrieve each supported game's achievement schema.
 - Retrieve player achievement state when Steam makes it available.
 - Show name, description, icon where available, unlocked state, and unlock time where available.
 - Show unlocked count, total count, and completion percentage.
-- Return Steam-observed and manual achievement states separately; neither state overwrites or masks the other. Calculate Steam completion only with a valid schema and complete player state; otherwise return unknown progress without a percentage.
-- Allow manual completion notes/status when Steam data is unavailable; clearly distinguish manual from Steam-confirmed state.
+- Return `steam_achievement_state` and `manual_achievement_state` separately; neither overwrites or masks the other, and neither is `guide_step_progress`. Calculate Steam completion only with a valid schema and complete player state; otherwise return unknown completion without a percentage.
+- Allow users to create or clear `manual_achievement_state` annotations when Steam data is unavailable. These annotations do not modify `steam_achievement_state` or `guide_step_progress`; Steam synchronization never overwrites either.
 - Handle games without Steam achievements or unavailable schemas.
 - Unknown, unavailable, and failed states are not equivalent to locked.
 
@@ -90,22 +90,22 @@ Keep Steam achievement metadata, Platinum Tracker guide content, and external so
 - Filter by all, in progress, completed, and not started where data supports it.
 - Show game details, achievements, and guide availability.
 
-### Automatic synchronization
-- Trigger sync on app open/resume subject to connectivity and cooldown.
-- Use WorkManager for periodic best-effort background sync only after explicit opt-in; default off. Settings revocation cancels scheduled and in-flight background work and disables backend acceptance of background-triggered requests. App-open and manual sync remain available.
-- `POST /api/v1/sync` is synchronous, with a 30-second overall budget, a 5-second timeout per Steam call, and at most one retry for transient failures.
-- A sync without `app_id` processes the library and owned pilot games; a request with one owned `app_id` processes only that game. The per-user database lock coalesces concurrent work; clients send an `Idempotency-Key` and duplicate behavior follows ADR-004/005.
-- Enforce a 15-minute cooldown from each accepted sync. App-open and periodic requests observe it; allow one explicit Sync Now bypass per user per cooldown window. Accepting a bypass starts a new cooldown window.
-- Reject a second manual bypass in the active window and return the next eligible sync time.
-- Return a run ID, overall `complete`/`partial`/`timed_out`/`cancelled` status, and per-game outcomes including `failed`, `timed_out`, `cancelled`, and `not_processed`.
-- Stop dispatching work when the overall budget expires; preserve completed results and let the user retry subject to cooldown.
+### Steam synchronization
+- Synchronization can be triggered by app opening, adding a game to Tracking, or explicitly requesting a per-game refresh.
+- An app-open sync refreshes and persists the complete accessible Library, then synchronizes achievements only for tracked games in the four-game supported pilot. Track-add and manual refresh request only that supported game. Adding an unsupported game to Tracking makes no Steam request.
+- `POST /api/v1/sync` runs synchronously within a 30-second overall budget, with a 5-second timeout per Steam call and at most one transient retry. Identical in-flight requests may return `202`.
+- Supported sync triggers observe the 15-minute per-user cooldown; one explicit per-game manual refresh may bypass it once per window. A cooldown-rejected supported track addition remains in Tracking and is eligible on the next app-open sweep or explicit refresh.
+- Return global run status separately from planned-item outcomes: transient `running`, then final `completed` (all planned items succeeded), `partially_completed` (some succeeded and some failed, timed out, or were not processed), or `failed` (none succeeded). Library and eligible-game items independently report `success`, `failed`, `timed_out`, or `not_processed`; detailed Library privacy/unavailability remains in its `data_status` and error code.
+- App-open always plans a Library refresh, even with no supported tracked games; a valid targeted sync plans exactly one supported tracked game. Reject invalid/no-op targeted requests before creating a run; never return a success-shaped empty run.
+- For large Tracking Lists, start with never/least-recently-attempted supported games, use Tracking List order as a tie-breaker, and stop dispatching at the 30-second budget. Report remaining games as `not_processed`; a later app open or explicit refresh is the only retry mechanism.
+- If a game is removed from Tracking during a run, do not start further Steam calls for it. A provider call already issued may finish and its observation may be stored; remaining work is `not_processed`. Account deletion prevents all remaining Steam calls.
+- Use the per-user database lock to coalesce/prevent concurrent work. Clients send an `Idempotency-Key`; duplicate and conflicting requests follow ADR-004/005.
 - Make sync idempotent and safe to retry.
 - Cache and rate-limit Steam API calls on the backend.
+- The sync response returns the latest successful Library snapshot ID; Android fetches and verifies that snapshot through `GET /api/v1/library`, which never calls Steam.
 - Show last successful sync and errors.
 - Avoid excessive polling; do not promise real-time updates.
-- Provide manual Sync Now as a fallback.
-- Keep manual status separate from Steam-observed state; sync never overwrites it.
-- Treat app-open and manual sync as primary. Periodic WorkManager sync is best-effort and may be delayed or skipped by Android.
+- Keep `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress` independent; Steam synchronization never overwrites `manual_achievement_state` or `guide_step_progress`.
 
 ## 4. Out of scope for MVP
 - PlayStation, Xbox, Epic, GOG, Nintendo, or other platform integrations.
@@ -133,12 +133,12 @@ Keep Steam achievement metadata, Platinum Tracker guide content, and external so
 4. User selects an achievement.
 5. App displays guide, source references, spoiler warning, and verification date.
 
-### Automatic sync
-1. App resumes.
-2. Sync coordinator checks network, last sync, and pending work.
-3. Backend refreshes eligible Steam data.
-4. App updates Room cache and UI.
-5. WorkManager periodically requests refresh only after explicit user opt-in and when constraints permit; app-open sync remains available without this consent.
+### Steam synchronization
+1. App opens and requests an app-open sync when connected.
+2. The backend refreshes and persists the accessible Library snapshot, then synchronizes tracked supported pilot games within the budget.
+3. The response includes the latest successful Library snapshot ID. The app fetches that persisted snapshot with `GET /api/v1/library`, verifies the ID, updates Room, and displays its timestamp/stale state. The GET does not trigger a Steam request.
+4. Adding a game to Tracking requests that game's sync; pull-to-refresh requests only the selected game.
+5. No periodic or scheduled background Steam sync is performed. A failed/not-processed item is retried only on a later app open or explicit refresh.
 
 ### Guide unavailable
 Show an explicit “Guide not available yet” state and permitted external links where available. Never invent instructions.
@@ -146,7 +146,7 @@ Show an explicit “Guide not available yet” state and permitted external link
 ## 6. Proposed architecture
 
 ### Components
-- Android: Kotlin, Jetpack Compose, ViewModel/StateFlow, Coroutines/Flow, an approved HTTP client, Room, WorkManager.
+- Android: Kotlin, Jetpack Compose, ViewModel/StateFlow, Coroutines/Flow, an approved HTTP client, Room, and the Preferences DataStore dependency approved by ADR-008. WorkManager is not used for Steam synchronization.
 - Backend: Python, FastAPI, Pydantic.
 - Backend persistence: SQLite locally; PostgreSQL-compatible schema for future hosting.
 - Use explicit, versioned migrations and UTC timestamps; no hosted database is provisioned for the MVP.
@@ -154,7 +154,7 @@ Show an explicit “Guide not available yet” state and permitted external link
 - Guide workflow: manual curation by default; source-specific adapters only where access and reuse rules are documented. No unrestricted generic scraper.
 - Editorial status (draft, needs_review, verified, deprecated) is separate from rights clearance.
 - Start as one Android application and one backend deployment. Organize by feature/domain/data boundaries; add modules or infrastructure only when an identified need and human approval justify them.
-- Pending account-deletion cleanup retries at startup and hourly in the backend process; no external queue or scheduler is required.
+- Pending account-deletion cleanup and expired guide-operation-history purges run at startup and hourly in the backend process; no external queue or scheduler is required.
 - Tests: Android unit/UI tests where practical; backend pytest and API contract tests.
 
 ### Android module proposal
@@ -174,25 +174,33 @@ The Android Dark Neon design system uses Material 3, remains within `:app`, and 
 
 Conceptual only; review before implementation.
 
-**User:** internal UUID, unique SteamID64, created_at, last_login_at, disconnected_at/deletion_requested_at where applicable.
+**User:** internal UUID, unique SteamID64, created_at, last_login_at, deletion_requested_at where applicable.
 
-**UserPreference:** user_id, background_sync_enabled (default `false`), updated_at.
+**LibrarySnapshot:** user_id, snapshot_id, data_status, synced_at, and persisted Library entries. Each successful app-open refresh creates a new snapshot ID; failures preserve the last successful snapshot.
+
+**TrackedGame:** user_id, app_id, tracking_order, added_at, support_status. Any owned Library game may be tracked; unsupported games display `Not yet supported` and are never achievement-synced or offered achievement guides.
 
 **AppSession:** user_id, server-side token hash, created_at, expires_at (30 days), revoked_at. No refresh flow in the MVP.
 
 **Game:** Steam App ID, name, optional artwork URL, metadata_updated_at.
 
-**UserGame:** user_id, app_id, playtime_minutes, last_played_at, last_synced_at.
+**UserGame:** user_id, app_id, playtime_minutes, last_played_at, last_library_refresh_at.
 
 **AchievementDefinition:** app_id, achievement API name, display name, description, icon URLs, schema_updated_at. Unique `(app_id, api_name)`.
 
-**UserAchievement:** user_id, app_id, achievement API name, nullable Steam-observed unlocked state/unlock time and observation time, nullable manual state/notes and update time. Preserve both independently; no Steam response is not a locked result.
+**UserAchievement:** user_id, app_id, achievement API name, nullable `steam_achievement_state` (unlocked state, unlock time, and observation time), nullable `manual_achievement_state` (user annotation, notes, and update time). Persist these independently from each other and from `guide_step_progress`; no Steam response is not a locked result.
 
 **AchievementGuide:** id, app_id, achievement API name, language (`en` for MVP), summary, ordered steps/claims, missable status, difficulty/playthrough notes, spoiler level, editorial status, reviewer, verification date, version, created_at, updated_at.
 
 **GuideSource:** id, source name/type, canonical URL, author/publisher, access date, attribution, rights basis/license or permission evidence, permitted uses, rights review date. Link sources to claims they support; keep factual verification and rights clearance separate.
 
-**SyncRun:** id, user_id, idempotency_key, request_fingerprint, started_at, finished_at, status (`running`, `complete`, `partial`, `timed_out`, `cancelled`), library outcome, error_code, items_updated, per-game outcomes. Enforce at most one running row per user; retain the result for replay with the same idempotency key.
+**SyncRun:** id, user_id, idempotency_key, request_fingerprint, trigger (`app_open`, `tracking_added`, `manual`), optional app_id, started_at, finished_at, transient `running` or final status (`completed`, `partially_completed`, `failed`), Library snapshot ID/outcome, error_code, and per-game outcomes. Each planned item has outcome `success`, `failed`, `timed_out`, or `not_processed`. Enforce at most one running row per user; retain the result for replay with the same idempotency key. Per-game attempt timestamps support fair dispatch across large Tracking Lists.
+
+**GuideStepProgress (`guide_step_progress`):** user_id, guide_id, guide_version, step_id, completed, server_updated_at, server_sequence. This is canonical current progress, separate from `steam_achievement_state` and `manual_achievement_state`.
+
+**GuideProgressOperationHistory:** detailed audit/recovery record for an accepted operation, including operation_id, request identity/payload, server receipt timestamp/sequence, and resulting canonical state. Retain for 90 days from server receipt while the account is active, then delete automatically. This history is not the canonical source of current progress.
+
+**GuideProgressIdempotency:** one minimal record per accepted `(user_id, operation_id)`, containing the complete request identity/payload, original operation receipt timestamp/sequence, original canonical result including its timestamp/sequence, and response-contract version needed to reproduce the original response exactly. Retain while the account exists; this record is separate from 90-day history and is deleted on account deletion. Do not retain client/device metadata or unrelated request data.
 
 ## 8. Initial API contract proposal
 
@@ -201,25 +209,27 @@ Illustrative routes, subject to review:
 - `GET /api/v1/auth/steam/callback` — browser callback; validates OpenID and redirects with a short-lived handoff code and state.
 - `POST /api/v1/auth/steam/exchange` — exchanges the code and app verifier for the 30-day app session.
 - `POST /api/v1/auth/logout`
-- `DELETE /api/v1/account` — disable account, revoke sessions, cancel sync, and delete user-specific Steam data (synchronously where possible; otherwise pending cleanup, no later than 30 days).
-- `PUT /api/v1/me/settings/background-sync` — record explicit background-sync opt-in/revocation.
-- `GET /api/v1/me/settings/background-sync` — read the persisted consent setting (default off).
+- `DELETE /api/v1/account` — immediately disable the account and revoke all sessions; cancel sync; synchronously delete `manual_achievement_state`, `guide_step_progress`, detailed operation history, minimal idempotency records, and server-side pending guide-progress operations before responding; delete Steam-derived data synchronously where possible, otherwise complete pending cleanup within 30 days. A `202` may represent remaining Steam-derived cleanup only.
 - `GET /api/v1/me`
-- `GET /api/v1/library`
+- `GET /api/v1/library?snapshot_id=<optional>&cursor=<optional>&limit=<optional>` — latest persisted complete accessible Library snapshot with explicit per-game support/stale status and `snapshot_id`; never calls Steam.
+- `GET /api/v1/me/tracked-games`, `PUT`/`DELETE /api/v1/me/tracked-games/{app_id}`, and `PUT /api/v1/me/tracked-games/order` — separate owned-game tracking membership and display order.
 - `GET /api/v1/games` — public, fixture-backed pilot catalog.
 - `GET /api/v1/games/{app_id}`
 - `GET /api/v1/games/{app_id}/achievements/catalog` — public fixture-backed achievement definitions only; does not include player progress.
-- `GET /api/v1/games/{app_id}/achievements` — authenticated Steam-observed and manual progress read.
-- `GET /api/v1/games/{app_id}/guides`
-- `GET /api/v1/achievements/{app_id}/{api_name}/guide`
-- `POST /api/v1/sync` — synchronous; run ID and per-game outcomes, with the timeouts and cooldown policy above.
+- `GET /api/v1/games/{app_id}/achievements` — authenticated `steam_achievement_state` and `manual_achievement_state` read.
+- `GET /api/v1/games/{app_id}/guides` — public guide summaries for supported games; unsupported games return `404 game_not_supported`.
+- `GET /api/v1/achievements/{app_id}/{api_name}/guide?version=<optional>` — authenticated detail response combines guide content and canonical current-user step progress for the selected/current guide version.
+- `POST /api/v1/sync` — synchronous app-open, supported tracking-added, or single supported tracked-game refresh; no background trigger. Persist an app-open Library snapshot and return its ID with separate Library/game item outcomes and a global run status. The Android client fetches the snapshot using `GET /library`.
 - `GET /api/v1/sync/status/{run_id}`
-- `PUT`/`DELETE /api/v1/me/games/{app_id}/achievements/{api_name}/manual` — create/update or clear the user's manual state.
-- Sync does not enqueue a background job in the MVP.
+- `PUT`/`DELETE /api/v1/me/games/{app_id}/achievements/{api_name}/manual` — create/update or clear the user's `manual_achievement_state`.
+- `PUT /api/v1/me/guides/{guide_id}/versions/{guide_version}/steps/{step_id}/progress` — idempotent server-authoritative `guide_step_progress` with server-receipt-time LWW and sequence tie-breaker; offline clients retain operations locally until acknowledged.
+- Sync does not enqueue a background Steam job in the MVP. Offline guide-progress delivery is independent and never triggers Steam calls.
 
 Use pagination where appropriate, consistent error responses, and API versioning.
 Keep public guide/catalog reads distinct from authenticated user library/progress routes. Enforce ownership for all user-specific reads and writes.
 The concise JSON request/response defaults are recorded in [ADR-005](docs/decisions/ADR-005-api-contract.md); callback security is recorded in [ADR-003](docs/decisions/ADR-003-auth-session.md).
+
+Achievement-state reads and `manual_achievement_state` mutations require an owned supported App ID; unsupported games do not expose achievement state or manual achievement tracking.
 
 The initial catalog contract returns only the four pilot entries in documented order and marks the response `data_source: "fixture"`. It does not imply Steam API availability, user ownership, playtime, or artwork; unavailable artwork and metadata timestamps are `null` until permitted data is established.
 
@@ -228,13 +238,13 @@ The initial catalog contract returns only the four pilot entries in documented o
 - Never commit credentials, session secrets, or private user data.
 - Never request/store Steam password.
 - Validate OpenID responses and callback parameters server-side.
-- Use HTTPS for session exchange and Steam API calls. Session token is opaque, expires after 30 days, and is stored in Android Keystore-backed encrypted storage; only its hash is stored server-side. Logout/disconnect revokes it immediately; the MVP has no refresh flow.
+- Use HTTPS for session exchange and Steam API calls. Session token is opaque, expires after 30 days, and is stored in Android Keystore-backed encrypted storage; only its hash is stored server-side. Logout revokes only the current application session; the MVP has no refresh flow and no separate account or Steam disconnect operation. Session expiration does not trigger account deletion.
 - Minimize personal data and explain Steam privacy limitations.
-- Retrieve Steam data only at the user's request; document stored data, retention, and storage country before collection. Retain needed Steam-derived data while connected; on disconnect stop processing immediately and complete deletion within 30 days (the MVP deletes before the endpoint reports success). Retain minimal non-identifying operational logs for 30 days. Provide account unlinking/deletion.
-- Periodic background sync requires explicit opt-in, defaults off, and is revoked through Settings; app-open and manual sync remain available.
-- `DELETE /api/v1/account` disables the account and revokes sessions before canceling sync. It returns `204` after synchronous deletion or `202 deletion_pending` with a deadline if cleanup must retry at service startup/hourly. Complete deletion within 30 days.
+- Retrieve Steam data only through the approved synchronization triggers: app opening, adding a supported game to Tracking, or explicitly requesting a per-game refresh. Do not make Steam requests through any other trigger; document stored data, retention, and storage country before collection. On account deletion, stop processing and delete `manual_achievement_state`, `guide_step_progress`, detailed history, idempotency records, and server-side pending guide-progress operations before responding. Retain minimal non-identifying operational logs for 30 days. Provide account deletion; there is no separate disconnect operation in the MVP.
+- Steam synchronization is limited to app-open, Tracking-add, and explicit per-game refresh. No periodic or automatic background Steam requests are made.
+- `DELETE /api/v1/account` disables the account and revokes all sessions before canceling sync. It immediately deletes `manual_achievement_state`, `guide_step_progress`, detailed operation history, idempotency records, and server-side pending guide-progress operations without retention or anonymization; these deletions complete before either `204` or `202`. Steam-derived cleanup may return `202 deletion_pending` and retry at startup/hourly, completing within 30 days. Delayed offline guide-progress operations are rejected after revocation and deleted from the client outbox.
 - Run Android and backend locally for development, use SQLite and mocked Steam responses by default, and keep local secrets in an ignored environment file. Do not provision cloud services for the MVP.
-- Add timeouts, bounded retries with backoff, caching, and rate limits.
+- Add timeouts, at most one transient retry with backoff per Steam call, caching, and rate limits.
 - Enforce per-user authorization on all user-specific endpoints.
 - Do not log secrets or unnecessary personal data.
 
@@ -249,27 +259,29 @@ The initial catalog contract returns only the four pilot entries in documented o
 | No guide exists | Explicit missing-guide state |
 | Free hosting changes | Develop locally first; hosting is later decision |
 | Large guide corpus is costly to curate | Start with a small pilot set |
-| Background sync is not exact-time | WorkManager constraints and last-sync timestamp |
+| Large tracked-game sets may exceed one run's budget | Bounded app-open sweep, oldest-attempt-first ordering, explicit not-processed outcomes, and retries only on a later app open or explicit refresh |
 | OpenID does not grant private-data access | Explain the privacy boundary; represent unavailable data distinctly |
-| Manual state can conflict with Steam state | Store the two sources separately |
-| Steam data handling creates privacy obligations | Minimize stored data, stop processing on disconnect, delete within 30 days, and publish storage/retention details |
+| User-entered achievement annotations can differ from Steam observations | Keep `manual_achievement_state` separate from `steam_achievement_state` and `guide_step_progress` |
+| Steam data handling creates privacy obligations | Minimize stored data, stop processing on account deletion, delete user-specific state immediately and remaining Steam-derived data within 30 days, and publish storage/retention details |
 
 ## 11. MVP acceptance criteria
-1. User connects a public Steam account without sharing password with the app.
+1. User connects a public Steam account without sharing password with the app. This acceptance criterion is conditional on the explicit decision regarding mandatory Steam sign-in and guest access, as recorded in §14.6.
 2. App displays accessible Steam library.
 3. Supported game displays achievement definitions and user unlock state when available.
-4. Completion totals are correct.
+4. Completion totals are correct when complete supported-game schema and player state are available; otherwise progress is explicitly unknown.
 5. Curated guide claims link to evidence and display attribution, named reviewer, and verification date; reused material has documented rights clearance.
 6. Missing guides are represented honestly.
-7. App-open and WorkManager sync respect a 15-minute cooldown; one manual bypass is allowed per window. Sync returns explicit partial and timeout outcomes within its 30-second overall budget.
+7. App-open, Tracking-add, and per-game manual triggers follow revised ADR-004/005; there is no periodic or automatic background Steam sync. Runs respect the 15-minute per-user cooldown, one manual per-game bypass per window, and 30-second overall budget.
 8. User sees last-sync status and can manually sync.
 9. Backend secrets are absent from Android app and repository.
 10. Automated tests cover mapping, sync, and authorization.
-11. Periodic background sync is disabled by default; it is scheduled only after explicit opt-in, and revocation immediately cancels scheduled/in-flight background work and prevents later background calls. App-open and manual sync remain available.
-12. `DELETE /api/v1/account` immediately disables access, revokes sessions, cancels all sync, and removes user-specific Steam data synchronously or within 30 days; pending deletion is visible and retried.
-13. Achievement reads expose Steam-observed and manual states separately; unavailable/incomplete Steam data remains unknown and never overwrites manual state.
-14. Unscoped sync refreshes the accessible library then only owned pilot games (620, 413150, 1145360, 105600) in order; an explicit request refreshes exactly one owned game and does not fan out.
-15. Per-user locking permits at most one active sync. Repeating an idempotency key and payload replays the same run/result; key reuse with a different payload and conflicting in-flight requests return documented conflicts without starting duplicate work. Partial, timeout, cancellation, and not-processed outcomes are explicit.
+11. The complete accessible Library is distinct from the Tracking List; any owned game may be tracked. Unsupported games display `Not yet supported`, cannot synchronize achievements or access achievement guides, and achievement sync dispatches only for tracked supported pilot games.
+12. `DELETE /api/v1/account` immediately disables access, revokes all sessions, cancels all sync, and deletes `manual_achievement_state`, `guide_step_progress`, detailed operation history, idempotency records, and server-side pending guide-progress operations before responding; a `202` may cover remaining Steam-derived cleanup, completed within 30 days. Delayed offline guide-progress operations are rejected after revocation.
+13. Achievement reads expose `steam_achievement_state` and `manual_achievement_state` separately; both remain independent from `guide_step_progress`. Unavailable/incomplete Steam data remains unknown. Steam synchronization never overwrites `manual_achievement_state` or `guide_step_progress`.
+14. App-open sync refreshes/persists the accessible Library then tracked supported pilot games; Tracking-add and manual refresh request exactly one supported tracked game. Unsupported/untracked games are not sent to Steam achievement calls. The client fetches the returned Library snapshot ID through a GET that makes no provider request.
+15. Per-user locking permits at most one active sync. Global sync outcomes are `completed`, `partially_completed`, or `failed`; individual Library/game items are `success`, `failed`, `timed_out`, or `not_processed`. Repeating an idempotency key and payload replays the same run/result; key reuse with a different payload and conflicting in-flight requests return documented conflicts without starting duplicate work.
+16. An authenticated guide detail response returns its content and canonical per-step progress for the selected version; a new device can reconstruct progress from that response without operation history.
+17. `guide_step_progress` operations use per-user IDs bound to the complete request identity, server-receipt LWW with a monotonic sequence tie-breaker, and canonical responses. Detailed history expires after 90 days; a separate minimal idempotency record is retained for the account lifetime. Same-payload retries return the original result even after history expiry; ID reuse with a different request returns `409 Conflict`. Account deletion immediately removes `manual_achievement_state`, `guide_step_progress`, history, idempotency records, and pending guide-progress operations, and delayed offline operations are rejected. Steam-derived data, including `steam_achievement_state`, follows the existing deletion process and is deleted within 30 days.
 
 Phase 1 may begin with mocked Steam/OpenID responses only. Live Steam API/OpenID validation and guide-source rights review are gates before real external integration; API keys, external accounts, and live requests each require explicit human approval.
 
@@ -277,7 +289,7 @@ Phase 1 may begin with mocked Steam/OpenID responses only. Live Steam API/OpenID
 
 The following accepted records capture the current MVP defaults. Remaining implementation and Phase 0 gates are listed in `ROADMAP.md`.
 
-- [ADR-001: Steam and manual achievement state](docs/decisions/ADR-001-achievement-state.md)
+- [ADR-001: Independent achievement and guide-step states](docs/decisions/ADR-001-achievement-state.md)
 - [ADR-002: Unavailable Steam data](docs/decisions/ADR-002-data-availability.md)
 - [ADR-003: OpenID and app sessions](docs/decisions/ADR-003-auth-session.md)
 - [ADR-004: Sync contract](docs/decisions/ADR-004-sync.md)
@@ -300,23 +312,22 @@ This section records the product-owner-stated direction supplied for this consol
 - **Proposal or future possibility:** ideas explicitly described as possible, future, or undecided. Discussion is not approval.
 - **Unresolved:** a decision that needs clarification or explicit approval before it can guide implementation.
 
-No accepted ADR is changed by this consolidation. In particular, the detailed requirements below do not authorize a live Steam/OpenID request, API-key creation, new production dependency, external service, or guide-source collection.
+ADR-004 through ADR-007 have since been revised, with traceability to superseded decisions where applicable. ADR-001 through ADR-003 and ADR-008 remain unchanged. The updated sync policy does not authorize API-key creation, external-account connection, live Steam/OpenID requests, new production dependencies, external services, or guide-source collection.
 
 ### 14.2 Owner-stated product requirements
 
 #### Account, library, and tracking
 
-- The intended first-use flow is welcome, mandatory Steam sign-in (no guest mode), import of the complete Steam library, selection of games to track, and dashboard. Use Steam authentication; never ask for or store Steam passwords. Mandatory sign-in is an owner-stated product direction, but is not yet an approved change to the current MVP gate; see §14.4.
+- The intended first-use flow is welcome, mandatory Steam sign-in (no guest mode), import of the complete Steam library, selection of games to track, and dashboard. Use Steam authentication; never ask for or store Steam passwords. Mandatory sign-in is an owner-stated product direction, but is not yet an approved change to the current MVP gate; see §14.6.
 - Use backend-validated Steam OpenID. OpenID authenticates identity but does not grant access to private Steam data.
-- Treat the **Library** (the complete set of games Steam reports as owned) and **Tracking List** (games the player intends to complete) as separate concepts. Users should add/remove tracked games at any time and manually reorder them. Automatic sorting by criteria such as progress, recent activity, or completion percentage is desired. A 100%-complete game remains tracked until the user removes it. A game with no Steam achievements may still be tracked and have a general progression guide, but must not show an achievement completion percentage or achievement-specific statistics.
+- Treat the **Library** (the complete accessible set of games Steam reports as owned) and **Tracking List** (games the player intends to complete) as separate concepts. Any owned game may be tracked, including unsupported games. Unsupported entries display `Not yet supported` and cannot synchronize achievements or access achievement guides. Users should add/remove tracked games at any time and manually reorder them. Automatic sorting by criteria such as progress, recent activity, or completion percentage is desired. A 100%-complete game remains tracked until the user removes it. A game with no Steam achievements may still be tracked but must not show an achievement completion percentage or achievement-specific statistics. General progression guides for non-pilot games are a future, unapproved idea; unsupported games have no guide access in the MVP.
 - Initially focus on the user's own library. Discovery and recommendations are future possibilities, not MVP commitments.
 
 #### Achievement state and synchronization
 
-- Steam-observed unlock state is authoritative for official achievements. Keep it separate from manual achievement and guide-step progress. Manual progress must not alter Steam state; a Steam unlock may offer to mark associated guide steps complete, but the user can decline.
+- `steam_achievement_state` is authoritative for official achievements. Keep it separate from `manual_achievement_state` and `guide_step_progress`. Neither `manual_achievement_state` nor `guide_step_progress` changes `steam_achievement_state`. When Steam confirms a newly unlocked achievement, the application may offer the user the option to mark its associated guide steps as completed. This behavior is a proposed product feature and is not part of the approved MVP baseline. It requires an explicit product decision before implementation.
 - Present locked/unlocked state only when supported by a complete, successful Steam result. Preserve the last known state offline and when Steam is unavailable; show its last-sync time and make possible staleness clear. Represent successful, partial, failed, unavailable, and timed-out outcomes explicitly.
-- The new direction specifies library refresh for all owned games, but achievement synchronization only for games on the Tracking List. Opening the app refreshes the library and synchronizes tracked games; adding a game to Tracking starts its achievement sync, and removing it stops future achievement sync. A manual pull-to-refresh synchronizes only the selected game. Do not periodically synchronize in the background. Retry only on the next app open or an explicit refresh; preserve last-successful data and do not block app use when Steam is unavailable.
-- This sync direction conflicts with ADR-004's accepted periodic opt-in WorkManager behavior and its library-plus-owned-pilot default scope. Until the product/architecture decision and ADR reconciliation are approved, the accepted ADR remains authoritative; see §14.4.
+- The approved policy refreshes the complete accessible Library on app open and synchronizes achievements only for tracked supported pilot games. Adding a game to Tracking requests that game's sync; per-game refresh affects only the selected game; removal stops future calls. There is no periodic or automatic background Steam sync. Cooldown, manual bypass, budget, cancellation, and large-list behavior are defined in revised ADR-004.
 
 #### Achievement browsing and guide use
 
@@ -339,13 +350,13 @@ No accepted ADR is changed by this consolidation. In particular, the detailed re
 
 #### Offline use, storage, and local retention
 
-- Offline use is an important desired experience: cache tracked-game achievement data, fetch guides on first open rather than pre-downloading all guides, keep opened guides available offline, and explain when an unopened guide needs Internet. Allow offline step updates, preserve pending changes, and sync them when connectivity returns. Steam sync and new guide generation require Internet.
-- When a game leaves the Tracking List, the proposed initial cache retention period is seven days; re-adding the game during that period should reuse cached data, and expired guide/cache data should be removed. Personal achievement history and relevant profile statistics should remain. This is separate from account disconnect/deletion, which remains governed by ADR-006/007.
-- Users should see total storage, usage by category and game, clear all or per-game cache, and confirm what will be removed. A configurable storage limit is requested. Cache clearing must not remove manual progress or personal history. Retention boundaries, pending-write conflict handling, and how this interacts with account deletion remain unresolved.
+- Offline use is an important desired experience: cache tracked-game achievement data, fetch guides on first open rather than pre-downloading all guides, keep opened guides available offline, and explain when an unopened guide needs Internet. Allow offline `guide_step_progress` updates, preserve pending changes in a local outbox until acknowledged, and deliver them when connectivity returns. Steam sync and new guide generation require Internet. On account deletion, clear the initiating device's outbox; other offline devices must clear it when they next observe revocation or receive `401 account_deleted`.
+- When a game leaves the Tracking List, the proposed initial cache retention period is seven days; re-adding the game during that period should reuse cached data, and expired guide/cache data should be removed. Personal achievement history and relevant profile statistics should remain. This is separate from account deletion, which remains governed by ADR-006/007.
+- Users should see total storage, usage by category and game, clear all or per-game cache, and confirm what will be removed. A configurable storage limit is requested. Cache clearing must not remove `manual_achievement_state`, `guide_step_progress`, or personal history. Retention boundaries, pending-write conflict handling, and how this interacts with account deletion remain unresolved.
 
 #### Cross-device progress, ratings, and achievement celebrations
 
-- The requested source of truth for manual guide-step progress is the server, with progress synchronized across devices. Preserve offline edits locally, resolve concurrent edits to the same step using server-timestamp Last Write Wins, and retain operation history for audit/recovery. This applies only to guide-step progress, never Steam achievement state. It is a new data-consistency requirement and is not an accepted persistence/API decision; see §14.4.
+- The approved source of truth for `guide_step_progress` is the server. Offline operations are retained locally until acknowledged and delivered independently from Steam synchronization. Operation IDs are unique per user and bound to guide, version, step, and completion value. Server receipt timestamps determine Last Write Wins; a monotonic server sequence breaks equal-timestamp ties. Authenticated guide reads return guide content and canonical per-step progress. Detailed operation history is retained 90 days while active; minimal idempotency records remain for the account lifetime and preserve exact replay results after history expiry. Account deletion removes `manual_achievement_state`, `guide_step_progress`, and both operation-record classes. This applies only to guide-step progress operations, never `steam_achievement_state`.
 - Achievement rarity is based on Steam's global unlock percentage. Overall game-completion difficulty is requested as a hybrid 1–10 model: an AI estimate and community ratings contribute to the final rating and must be clearly distinguished. Users may submit one active rating per game and update it; optionally they rate skill, time, RNG, missables, multiplayer, and complexity. Anyone may rate, but a rating by a user with every achievement unlocked (confirmed by Steam) carries more weight. Do not present community ratings as representative until sufficient data exists. The rating threshold, aggregation formula, AI provenance, and data availability remain open.
 - When a sync first detects newly unlocked achievements, show an in-app notification and a small celebration on the game page. Celebrate rare unlocks individually, group common unlocks, and do not repeat celebrations on later syncs. No push notification is requested for the MVP; the rarity threshold and presentation details remain unresolved.
 
@@ -370,68 +381,69 @@ No accepted ADR is changed by this consolidation. In particular, the detailed re
 
 | Classification | Scope |
 |---|---|
-| **MVP baseline already documented** | Android and Steam only; four pilot games; mocked provider/OpenID behavior during Phase 1; synthetic fixtures clearly labelled; backend-controlled Steam integration gated by approval and validation; curated, English, structured guides with traceable sources and separate factual/rights review; separate Steam and manual state; app-open/manual sync plus opt-in, disabled-by-default WorkManager sync under ADR-004; accessible/unavailable data represented explicitly. |
-| **Confirmed discovery direction; delivery status pending** | Mandatory sign-in/no guest mode; complete Library separated from Tracking List; tracked-game add/remove/order and tracking-triggered achievement sync; tracked-game-only achievement updates and no periodic background sync; offline guide progress with cross-device server state; DLC-inclusive completion percentage; step-level interaction, validation and reporting; in-app new-achievement celebrations; and global game difficulty/community ratings. These decisions are explicitly stated in the discovery brief. Several conflict with accepted ADRs or expand the approved MVP, so they require scope/ADR reconciliation before implementation. |
+| **Approved MVP baseline** | Android and Steam only; complete accessible Library; achievement/achievement-guide support limited to the four pilots; any owned Library game may be tracked; unsupported games display `Not yet supported` and cannot sync achievements or access achievement guides; mocked provider/OpenID behavior during Phase 1; curated, English, structured guides with traceable sources and separate factual/rights review; independent `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress`; app-open, supported Tracking-add, and per-game sync for tracked supported games only; no periodic/scheduled background Steam sync; 30-second budget, bounded retries, cooldown, locking and idempotency; server-authoritative guide_step_progress with receipt-time LWW, sequence tie-breaker, cross-device reads, 90-day detailed operation history, account-lifetime minimal idempotency records, and account-deletion cleanup. Offline operation delivery must remain independent from Steam synchronization; its implementation mechanism and dependencies require explicit approval. |
+| **Owner-stated direction still requiring scope reconciliation** | Mandatory sign-in/no guest mode as an app-access gate; expanded guide-generation/publication workflow; general progression guides; richer Game Mode and profile statistics; AI/community global difficulty; profile XP/levels and monetization; configurable storage management; detailed community moderation and source monitoring. |
 | **Future phases / candidates** | AI-assisted on-demand/global guide generation and source monitoring; general progression guides; richer Game Mode and profile statistics; global XP/levels and cosmetic rewards; configurable storage management; detailed community moderation and difficulty aggregation; earned/optional paid cosmetics and voluntary project support. Sequence only after scope, technical, rights, privacy, and cost decisions. |
 | **Explicitly deferred / excluded for MVP** | Push notifications; public profiles, friends, and social features; per-game levels; advanced achievement filters; global game-platinum difficulty beyond the proposed community/AI rating system; DLC-specific progress split/tab; advertising; unsupported or speculative guide instructions; unrestricted source scraping or reuse without permission. |
-| **Unresolved decisions** | Whether the owner-stated additions are in MVP; the sync-contract changes; approval/publication gates for generated guides; rating formulas and minimum sample size; guide-review state mapping; offline conflict/history retention; storage cap and retention policy; rarity thresholds for celebrations; exact XP and cosmetics economy; and generation-completion notification behavior. |
+| **Unresolved decisions** | Whether mandatory sign-in and other product additions are in MVP; AI guide publication/source-rights/cost gates; rating formulas and minimum sample size; guide-review state mapping; measured capacity, alert thresholds, and ingress controls for account-lifetime idempotency records; storage cap and untracking cache retention; rarity thresholds for celebrations; exact XP/cosmetics economy; and generation-completion notification behavior. |
 
 This is the decision register: the discovery direction is recorded as confirmed product intent, the accepted project/ADR baseline remains the current approved MVP, and future, deferred, and unresolved items are identified separately. Confirmed product intent does not itself revise an accepted ADR or approve implementation scope.
+
+The approved achievement completion denominator includes all known base-game and DLC achievements, including DLC the user may not own. Provider-data coverage and completeness remain subject to validation; incomplete or unavailable data must not be presented as fully reliable achievement coverage or completion percentages.
 
 ### 14.4 Conflict report
 
 | New direction | Existing decision or evidence | Required handling |
 |---|---|---|
 | Steam sign-in is mandatory before first launch access. | ADR-003 specifies the secure OpenID/session flow, but the current product journey says “Connect Steam” and the current implementation has no sign-in. Mandatory access is not established by the ADR. | Record as owner-stated direction; confirm whether it is an approved MVP gate and how private/unavailable library data is handled before implementation. |
-| Import the complete Library but synchronize achievements only for tracked games; tracking changes initiate/stop sync; never periodically sync in background. | ADR-004 specifies library refresh followed by owned pilot achievements, opt-in periodic WorkManager, and a single-game explicit sync. It does not specify track/untrack-triggered sync. | This is a direct product/ADR conflict, not a resolved interpretation. Keep ADR-004 as the implementation baseline until it is explicitly revised and related API contracts are updated. |
+| Import the complete accessible Library; sync achievements only for tracked supported pilots; no periodic/background Steam sync. | Revised ADR-004/005/007 and `AGENTS.md` define this policy and supersede the previous periodic model. | Implement against the revised ADRs. Offline guide-progress delivery is independent and never authorizes or triggers Steam calls. |
 | Automatically enqueue and globally publish AI-generated guides when opened, optionally prebuilding popular games. | Current spec and roadmap make manual curation the default and defer AI drafting; guides require factual review, claim evidence, and separate rights clearance. ADR-006 requires traceable sources and independent rights/factual status. | Keep AI generation future/proposed. Resolve human review/publication gates, rights, operational cost, and queue scope before altering the guide workflow. |
 | Add gradients/glow to Dark Neon. | Accepted ADR-008 explicitly defers gradients and glow effects. | Keep them deferred unless the accepted design decision is explicitly revised. |
-| Make cross-device guide-step progress server-authoritative with server-timestamp Last Write Wins and operation history. | Current API/ADR set does not define guide-step progress synchronization or conflict resolution. ADR-006 requires explicit versioned migrations and traceability but does not choose this sync model. | Treat as proposed data-consistency behavior requiring architecture/contract review and human approval; do not change API/schema or ADR in this product task. |
-| Count all achievements, including DLC achievements for DLCs the user does not own; revise totals when DLC arrives. | Existing spec/ADR contracts require valid schemas and complete player state but do not define DLC inclusion or provenance. Current synthetic fixture contains one sample definition per pilot and no DLC metadata. | Record the requested product rule, but validate what Steam schema and player-state data expose; clarify total/percentage meaning when DLC state is unavailable. Preserve base/DLC origin when evidence exists. |
+| Make cross-device `guide_step_progress` server-authoritative with server-receipt-time Last Write Wins, unique operation IDs, canonical responses, and operation history. | Revised ADR-005/006/007 define read/write semantics, version isolation, operation identity, 90-day detailed history, account-lifetime minimal idempotency records, and deletion behavior. | Implement `guide_step_progress` separately from `steam_achievement_state` and `manual_achievement_state`. Measure durable idempotency-record growth and establish capacity-based monitoring and ingress controls before deployment; do not expire records while the account exists. |
+| Use the DLC-inclusive achievement completion denominator and revise totals when DLC achievements are discovered. | ADR-005 defines the approved denominator as all known base-game and DLC achievements, including DLC the user may not own. The current synthetic fixture contains one sample definition per pilot and no DLC metadata. | Keep the approved denominator rule fixed. Validate Steam schema and player-state coverage; when provider data is incomplete or unavailable, do not imply that achievement coverage or completion percentages are fully reliable. Preserve base/DLC origin when evidence exists. |
 | Replace the possible future 1–10 global game difficulty score with an AI estimate plus community rating and Steam-completion-weighted votes. | Existing §3 describes such a global score only as a future possibility; the implementation has no difficulty/rating data. | Record as owner direction for a future phase; decide model provenance, rating aggregation, minimum sample size, bias controls, and user-data policy before publishing scores. |
 | Mark affected guides `Under Review` after source changes and keep the previous version. | Existing editorial vocabulary is `draft`, `needs_review`, `verified`, and `deprecated`; ADR-006 requires guide versioning and source provenance. | Preserve version history and review-before-replacement. Decide whether `Under Review` maps to existing `needs_review` or is a distinct state; do not change editorial/API states in this task. |
 | Add profiles, XP, earned/paid cosmetics and voluntary support while maintaining a free product. | The current roadmap defers social/community features; paid cosmetics/support are not part of accepted MVP scope. The brief itself says monetization is possible and ads are not approved. | Treat monetization as an undecided future business decision; keep all essential functionality free as stated direction, and do not implement payments/ads without approval. |
-| Retain local cache for seven days after untracking while preserving personal history. | ADR-006/007 require user-specific Steam-derived data deletion within 30 days after account deletion and specify minimal operational-log retention. The brief concerns untracking, not account deletion. | Keep these lifecycle events separate. Define cache versus personal-history data and purge behavior before implementation; account-deletion requirements remain unchanged. |
-| Product spec lists seven ADRs while ADR-008 is accepted. | ADR-008 is accepted and already referenced in §6 and Phase 2 of the roadmap, but was omitted from the §12 list and the roadmap's “seven ADRs” wording. | This documentation update adds ADR-008 to §12 and replaces the stale count phrasing in `ROADMAP.md`; no ADR content changes. |
+| Retain local cache for seven days after untracking while preserving personal history. | Revised ADR-006/007 distinguish local cache, canonical `guide_step_progress`, 90-day operation history, account-lifetime idempotency records, and Steam-derived data. Account deletion immediately deletes all three state types and both operation-record classes; Steam-derived cleanup may take up to 30 days. | Keep these lifecycle events separate. Seven-day untracking retention and its interaction with personal achievement history still need approval; never retain user-specific state or operation records after account deletion. |
+| Product spec lists seven ADRs while ADR-008 is accepted. | ADR-008 is accepted and already referenced in §6 and Phase 2 of the roadmap, but was omitted from the §12 list and the roadmap's “seven ADRs” wording. | Resolved: §12 lists ADR-001 through ADR-008, and `ROADMAP.md` no longer states a stale ADR count. No ADR changes were needed for this specific finding. |
 
 ### 14.5 Current implementation snapshot
 
-The repository is a planning-stage, fixture-backed vertical slice, not the complete product described above:
+The repository is an active development project with a fixture-backed application foundation, not the complete product described above. Implemented foundations include:
 
-- Android `MainActivity` and `HomeScreen` currently show backend health, a public fixture game catalog, and synthetic achievement definitions. The achievement UI explicitly labels its definitions as synthetic and does not display player progress.
-- Backend `main.py` currently mounts health, public game-catalog, and fixture achievement-catalog routes. The catalog contains the four pilot App IDs. `MockSteamProvider` returns synthetic schema/player-state fixtures, not live Steam data.
-- The inspected Android/backend implementation does not provide Steam sign-in, a user-owned library, a Tracking List, Steam-observed player achievement state, manual progress, sync, guide content/progress, offline guide storage, guide generation, community reports, profile/XP, or monetization.
+- Native Android application foundation using Kotlin and Jetpack Compose, integrated with the backend.
+- FastAPI backend foundation with SQLite persistence and migrations.
+- Fixture-backed game and achievement catalogs for Portal 2 (620), Stardew Valley (413150), Hades (1145360), and Terraria (105600).
+- Android `MainActivity` and `HomeScreen` show backend health, the public fixture game catalog, and synthetic achievement definitions. The achievement UI labels definitions as synthetic and does not display player progress. Backend `main.py` mounts health, public game-catalog, and fixture achievement-catalog routes; `MockSteamProvider` returns synthetic schema/player-state fixtures, not live Steam data. Production functionality that remains unimplemented includes Steam authentication and live integration, Library import and synchronization, achievement synchronization, persistent `manual_achievement_state`, cross-device `guide_step_progress` persistence and offline delivery, curated guides, AI guide generation, community reports, profiles/XP, and monetization.
 - The project has accepted designs/contracts for some future implementation (notably authentication, sync, API, privacy, provenance, and visual foundation). A documented design or fixture is not evidence that the feature is implemented or that external access is approved.
-
 Implementation evidence inspected includes `android/app/src/main/java/com/platinumtracker/app/MainActivity.kt`, `home/ui/HomeScreen.kt`, catalog repositories and ViewModels, `backend/app/main.py`, `backend/app/api/games.py`, `backend/app/api/achievement_catalog.py`, `backend/app/catalog.py`, and `backend/app/integrations/steam/mock_provider.py`.
 
 ### 14.6 Unresolved product and policy questions
 
 1. Is mandatory Steam sign-in/no guest mode an approved MVP requirement? Does it block all app access, and what should first launch show when library details are private or unavailable?
-2. Is the owner-stated sync change approved as a revision to ADR-004: import the complete library but sync achievements only for tracked games, trigger sync on track/untrack changes, and remove periodic background sync? How should non-pilot games and active/in-flight work be handled?
-3. Which owner-stated additions are approved for the MVP versus later phases? This is especially important for tracking-list management, DLC-inclusive totals, offline pending writes, Game Mode, step validation, ratings, profile/XP, and general progression guides.
-4. If guide generation is explored later, what human review is required before global publication, what sources/access methods are permitted, what cost/latency is acceptable, and what controls govern priority, fairness, retries, and regeneration?
-5. What notification experience, if any, should report guide-generation completion? Push is not approved.
-6. Who reviews community suggestions/reports, what evidence and thresholds move one step into review, and how are duplicate, abusive, or contradictory reports handled without a reputation system?
-7. Which sources permit selective change monitoring, and what rights/terms permit storing or reusing their content? A public URL alone does not establish access or reuse rights.
-8. How are offline guide-step changes merged across devices or with later edits? Which data is cache, manual progress, history, or Steam-derived data; how do seven-day untracking retention and account deletion interact?
-9. Is server-timestamp Last Write Wins the accepted conflict rule for cross-device manual guide progress, and what operation-history retention/recovery policy applies? This needs an explicit data/API architecture decision.
-10. Can Steam data support base-game and DLC origin, ownership, and player state reliably for the requested all-achievements denominator? What should the UI show when DLC state is unavailable?
-11. What are the AI difficulty provenance, community-rating aggregation/weighting, minimum sample size, Steam completion proof, and treatment of missing/conflicting data? Which source supplies completion time and rarity refreshes?
-12. What do `Incomplete` guide completeness and `Under Review` map to in the existing editorial workflow? Are they separate completeness/review fields or new editorial states?
-13. What are the XP formula, level thresholds, contribution-quality rules, profile visibility defaults, and privacy controls?
-14. Are cosmetic rewards earned, sold, or both? Are paid cosmetics or voluntary support approved at all? If so, what payment/platform, legal, tax, and operational constraints apply? Essential functionality remains free; XP/levels/rarity cannot be sold; ads remain unapproved.
-15. What are the default spoiler level and behavior of global versus per-step preferences? What is the rarity threshold for individual celebrations, and how are newly unlocked achievements grouped without repeat presentations?
+2. Which remaining owner-stated additions are MVP versus later phases—especially mandatory sign-in, AI guide generation, general progression guides, Game Mode, profile/XP, ratings, and community moderation?
+3. If guide generation is explored, what human review is required before publication, what sources/access methods are permitted, what cost/latency is acceptable, and what controls govern retries and regeneration?
+4. What notification experience, if any, should report guide-generation completion? Push is not approved.
+5. Who reviews community suggestions/reports, what evidence and thresholds move one step into review, and how are duplicate, abusive, or contradictory reports handled without a reputation system?
+6. Which sources permit selective change monitoring, and what rights/terms permit storing or reusing their content? A public URL alone does not establish access or reuse rights.
+7. How do the proposed seven-day untracking cache retention and personal achievement history interact with account deletion? Detailed guide-progress operation history is fixed at 90 days while active; `steam_achievement_state`, `manual_achievement_state`, `guide_step_progress`, history, idempotency records, and pending guide-progress operations are deleted on account deletion.
+8. What measured storage budget, alert thresholds, and request-rate controls are appropriate for account-lifetime idempotency records? Set these from measured operation volumes and capacity; never impose an arbitrary record-expiry period that weakens replay guarantees.
+9. Can Steam data support base-game/DLC origin and player state for the requested denominator, including DLC the user does not own? What should the UI show when catalog coverage is incomplete?
+10. What are AI difficulty provenance, community-rating aggregation/weighting, minimum sample size, Steam completion proof, and treatment of missing/conflicting data? Which source supplies completion time and rarity refreshes?
+11. What do `Incomplete` guide completeness and `Under Review` map to in the existing editorial workflow?
+12. What are the XP formula, level thresholds, contribution-quality rules, profile visibility defaults, and privacy controls?
+13. Are cosmetic rewards earned, sold, or both? Are paid cosmetics or voluntary support approved, and what payment/legal/operational constraints apply? Essential functionality remains free; XP/levels/rarity cannot be sold; ads remain unapproved.
+14. What are default spoiler behavior and global/per-step preferences? What rarity threshold drives individual celebrations, and how are new common unlocks grouped without repeated presentations?
 
 ### 14.7 Proposed roadmap adjustment
 
-Keep the accepted roadmap, mocked-only phase, sync contract, and curated guide workflow intact until the owner resolves §14.6 and obtains any required human scope/architecture approvals. The proposed phases in `ROADMAP.md` sequence the new direction as candidates; they are not approved delivery commitments. A product-scope decision gate must precede implementation of the new requirements. The only correction to the existing roadmap baseline is replacing the stale “seven ADRs” wording with “accepted ADRs.”
+The approved four-game support boundary, complete accessible Library, any-owned-game Tracking List, app-open-triggered, Tracking-add-triggered, and explicitly requested per-game Steam synchronization policy, and server-authoritative guide-progress contract are now the planning baseline in revised ADR-004/005/006/007. Preserve the mocked-only integration gate and curated-guide rights/review requirements. The proposed phases in `ROADMAP.md` remain candidates for the other discovery features; they are not blanket approval to implement AI generation, ratings, monetization, or other unresolved scope. Resolve §14.6 and obtain required approval before expanding those features.
 
 ### 14.8 Assumptions and risks
 
 - “Steam is the source of truth” applies to official Steam unlock state only; it does not establish API availability, data completeness, player ownership, guide-step completion, or rights to third-party content.
 - A Tracking List is a user intent concept, not a substitute for Steam ownership. Cached/local values must remain visibly distinct from current Steam observations and synthetic fixtures.
 - “Free/open-source” does not mean zero hosting, compute, moderation, storage, legal, or maintenance cost. AI generation and selective source monitoring can create material operating and policy risk.
-- Seven-day cache retention after untracking is a proposal, not an approved data-retention policy. It must not weaken immediate processing stop or account deletion rules in ADR-006/007.
+- Seven-day cache retention after untracking is a proposal, not an approved data-retention policy. It must not weaken immediate processing stop, immediate guide-progress deletion, or account-deletion rules in ADR-006/007.
 - Proposed social/profile, contribution, and XP features create privacy, abuse, moderation, and incentive risks; no public visibility or reward model is assumed.
 - Game imagery, completion times, rarity values, difficulty ratings, and media require a reliable source and appropriate access/use rights. Do not fabricate or imply verification.
