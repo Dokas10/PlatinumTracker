@@ -1,12 +1,14 @@
 # Platinum Tracker — Agent Working Agreement
 
 ## Project status
-Planning-only starter repository. The initial task is specification review and planning. **Do not implement the application until the human explicitly approves implementation.**
+Active development. The current foundation includes an Android app, a FastAPI backend, and fixture-backed game/achievement catalog flows; see `PROJECT_SPEC.md` for implementation evidence. Do not assume planned features are implemented. **Do not implement application features unless the human explicitly approves the implementation task.**
 
 Read `PROJECT_SPEC.md` and `ROADMAP.md` before project work.
 
 ## Product invariants
 - Android is the first and only MVP platform; Steam is the first and only game platform.
+- Import the complete accessible Steam Library. Initially, only Portal 2 (620), Stardew Valley (413150), Hades (1145360), and Terraria (105600) support achievements and achievement guides.
+- Any owned Library game may be tracked. Unsupported entries display `Not yet supported` and cannot synchronize achievements or access achievement guides.
 - Guides are curated, structured, and English for the MVP.
 - Every guide retains traceable source metadata.
 - Never fabricate achievement instructions, unlock conditions, citations, or verification.
@@ -14,9 +16,13 @@ Read `PROJECT_SPEC.md` and `ROADMAP.md` before project work.
 - Respect source terms, copyright, robots/access restrictions, and API policies.
 - Steam credentials and API keys remain server-side.
 - Never ask for or store a user's Steam password.
-- Automatic sync means app-open sync plus best-effort periodic WorkManager sync, not real-time guarantees.
+- Steam sync is user-triggered on app open, addition of a supported game to Tracking, or per-game refresh; no periodic or scheduled background Steam sync is allowed.
+- `guide_step_progress` is server-authoritative and may be delivered from an offline client when connectivity returns. This delivery is independent from Steam synchronization and must never trigger Steam calls.
+- Keep `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress` separate. Steam synchronization must never overwrite the latter two; changes to `manual_achievement_state` must not modify either of the other states.
+- Retain detailed guide-progress operation history for 90 days; retain minimal idempotency records for each accepted operation for the account's lifetime, replaying the original result after history expiry and deleting both record classes on account deletion.
+- Account deletion disables the account and revokes all sessions before deleting `manual_achievement_state`, `guide_step_progress`, detailed guide-progress operation history, guide-progress idempotency records, and server-side pending guide-progress operations. These deletions must complete before returning `204` or `202`; a `202` may represent remaining Steam-derived cleanup only.
 - Phase 1 development starts with mocked Steam/OpenID responses only. Explicit human approval is required before creating API keys, connecting external accounts, or making any live Steam/OpenID request.
-- Human approval is required for architecture changes, new production dependencies, scope changes, and merges to main.
+- Human approval is required for architecture changes, new production dependencies, scope changes, and merges to `master`.
 
 ## Agent collaboration
 - Parent Codex session acts as Project Orchestrator unless human assigns another coordinator.
@@ -25,7 +31,7 @@ Read `PROJECT_SPEC.md` and `ROADMAP.md` before project work.
 - Do not let two write-capable agents edit the same files/module simultaneously.
 - Every implementation task needs an owner, scope, acceptance criteria, and expected tests.
 - Agents report changed files, commands run, test results, assumptions, and unresolved issues.
-- Agents do not merge to main; orchestrator integrates and human approves.
+- Agents do not merge to `master`; orchestrator integrates and human approves.
 
 ## Technical conventions
 
@@ -33,7 +39,7 @@ Read `PROJECT_SPEC.md` and `ROADMAP.md` before project work.
 - Kotlin and Jetpack Compose.
 - Prefer unidirectional data flow and ViewModel + StateFlow.
 - Separate UI, domain logic, and data access.
-- Use Coroutines/Flow, Room for offline cache, WorkManager for best-effort background sync.
+- Use Coroutines/Flow and Room for offline cache. WorkManager may be considered only for explicitly approved non-Steam queued work, never for Steam synchronization.
 - Avoid circular dependencies and premature modularization.
 - Do not add dependencies without explaining the need and obtaining human approval.
 
@@ -49,7 +55,7 @@ Read `PROJECT_SPEC.md` and `ROADMAP.md` before project work.
 - Use Steam App ID and achievement API name as stable external identifiers.
 - Preserve source URL, source name/type, attribution, access date, verification date, and usage/permission notes.
 - Editorial states: draft, needs_review, verified, deprecated.
-- Distinguish Steam-confirmed state from manual user state.
+- Keep `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress` independent.
 - Unknown missable status stays unknown.
 - AI-generated content is not verified without review.
 

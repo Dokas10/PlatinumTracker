@@ -1,6 +1,6 @@
 # Platinum Tracker — Roadmap
 
-**Version:** 0.1 | **Status:** Proposed; planning only
+**Version:** 0.1 | **Status:** Active development; implementation roadmap proposed
 
 ## Guiding approach
 Deliver a thin vertical slice before expanding. Start with mocked provider responses; validate Steam access, OpenID behavior, and guide rights before any real external integration. Guide quality and rights clearance are product-critical.
@@ -9,7 +9,7 @@ Deliver a thin vertical slice before expanding. Start with mocked provider respo
 **Goal:** resolve documentation and contract decisions; prepare gated provider validation.
 - Review `PROJECT_SPEC.md` with Product, Architecture, Backend, Android, Research, and QA specialists.
 - Define the validation procedure for Steam OpenID/Web API behavior, visibility restrictions, endpoint behavior, and guide-source rights. Run checks only at the approved pre-integration gate; do not infer availability or permissions.
-- Complete ADR-001 through ADR-007 and finalize API contracts and data states.
+- Complete ADR-001 through ADR-008 and finalize API contracts and data states.
 - Keep the [pilot validation checklist](docs/phase0-validation-checklist.md) ready for the pre-integration gate. Local callback mechanics can be exercised with mocks and no public host.
 - Confirm local workflow, key-registration requirements, privacy disclosures, retention, and zero-cost constraints. Default development uses local Android/backend processes, SQLite, mocked Steam responses, and an ignored local secrets file.
 
@@ -17,15 +17,16 @@ Deliver a thin vertical slice before expanding. Start with mocked provider respo
 
 ## Phase 1 — Mocked vertical slice
 **Goal:** build and verify the backend/mobile flow against fixtures without contacting Steam or other guide sources.
-- Create FastAPI project and configuration.
+- Extend the existing FastAPI foundation and configuration.
 - Implement OpenID flow mechanics using mocked callback/assertion fixtures and local callback validation only.
-- Add `DELETE /api/v1/account` to disable access, revoke sessions, cancel sync, and complete deletion within 30 days.
-- Store SteamID64 and create a 30-day opaque session via a single-use 2-minute handoff; use Android Keystore-backed encrypted storage and revoke at logout/disconnect.
+- Add `DELETE /api/v1/account` to disable access and revoke sessions immediately, cancel sync, delete `manual_achievement_state`, `guide_step_progress`, 90-day operation history, account-lifetime idempotency records, and server-side pending guide-progress operations before responding; complete Steam-derived data deletion within 30 days.
+- Store SteamID64 and create a 30-day opaque session via a single-use 2-minute handoff when Steam authentication is used; use Android Keystore-backed encrypted storage.
 - Implement the provider adapter boundary and typed response mapping against mocked Steam fixtures.
 - Exercise accessible, private, unavailable, partial, timeout, and error fixtures for library/schema/player state.
 - Preserve private/unavailable/error outcomes distinctly from empty data.
 - Add caching, timeout, retry, and rate-limit handling.
 - Add backend tests using fixtures/mocks.
+- The authentication flow must support the approved Steam login contract, but mandatory sign-in and guest-mode availability remain subject to the product decision in PROJECT_SPEC.md §14.6.
 
 **Exit:** mocked end-to-end flows and acceptance criteria pass; no API key, external account, or live request has been used.
 
@@ -34,33 +35,42 @@ Before real external integration, obtain explicit human approval to perform the 
 
 ## Phase 2 — Android foundation and library
 **Goal:** display the Steam library in a native app.
-- Create the Android app structure; begin in one `:app` module.
+- Extend the existing Android app structure in the single `:app` module.
 - Implement the Material 3 Dark Neon tokens and light/dark/system theme wrapper in `:app`, following [ADR-008](docs/decisions/ADR-008-android-design-system.md).
 - Persist the theme mode with Preferences DataStore and wire it through the existing MVVM and manual dependency setup.
 - Add and preview foundational feature-neutral Compose components in both themes; review accessibility contrast before migrating feature screens.
 - Add navigation and networking; preserve manual dependency wiring and add no DI framework.
 - Implement Steam connect browser flow.
-- Add background-sync Settings consent, default off; app-open/manual sync remain available when it is off.
-- Implement library list and loading/empty/error/privacy states.
+- Import the complete accessible Steam Library and distinguish it from the Tracking List.
+- Mark non-pilot Library games `Not yet supported` for achievement/achievement-guide features; allow any owned game to be added to Tracking.
+- Implement app-open Library refresh and persisted snapshot retrieval; `GET /library` reads the latest snapshot without Steam calls. Do not schedule periodic or automatic background Steam sync.
+- Implement Tracking List add/remove/order and library loading/empty/error/privacy/support states.
 - Cache library data in Room.
+- Live Steam/OpenID integration tasks are gated by explicit human approval. Until that approval is granted, implementation and testing must use mocked provider responses only.
 
-**Exit:** user connects and sees accessible library; offline/error handling and tests are in place.
+**Mocked acceptance:** all phase acceptance criteria pass using fixtures, without external requests.
+
+**Live integration acceptance:** evaluated separately, only after external validation and explicit human approval. Live integration is not required to complete mocked development.
 
 ## Phase 3 — Achievement tracker and synchronization
 **Goal:** show reliable progress and keep it fresh.
 - Implement game details and achievement list.
 - Calculate completion counts/percentage.
-- Distinguish Steam-confirmed and manual statuses.
-- Implement app-open sync with cooldown.
-- Implement WorkManager periodic sync with network constraints.
-- Enforce opt-in before scheduling periodic sync; revocation cancels background work without disabling app-open/manual sync.
-- Use synchronous sync with a 30-second overall budget, 5-second Steam-call timeout, at most one transient retry, and explicit partial/timeout outcomes.
-- Enforce a 15-minute cooldown from each accepted run; allow one explicit Sync Now bypass per user per cooldown window.
-- Limit default sync to the four pilot games and explicit single-game requests; enforce per-user in-flight locking and idempotency-key replay behavior.
-- Add sync status, last successful sync, retry, and manual sync.
-- Test duplicate/retried sync and conflict rules.
+- Keep `steam_achievement_state` distinct from `manual_achievement_state` and `guide_step_progress`.
+- Implement app-open sync for the accessible Library and tracked supported pilot games; sync one supported game on Tracking addition or per-game refresh. Adding an unsupported game starts no Steam request.
+- Never synchronize achievements for untracked or unsupported games; do not implement periodic/scheduled background Steam sync.
+- Use a 30-second total budget including Library refresh, a 5-second Steam-call timeout, at most one transient retry, global `completed`/`partially_completed`/`failed` outcomes, and per-item `success`/`failed`/`timed_out`/`not_processed` outcomes.
+- Enforce a 15-minute per-user cooldown and one manual per-game bypass per window.
+- Enforce per-user in-flight locking and idempotency-key replay behavior.
+- Rotate large Tracking Lists by oldest attempt first, then Tracking List order; stop at budget and continue only on a later app open or explicit refresh.
+- Stop future per-game calls after untracking; allow an already-issued call to finish and derive the global result from its item outcome.
+- Add separate Library/game item outcomes, persisted snapshot IDs, last successful timestamps, stale indication, and per-game manual refresh.
+- Test duplicate/retried sync, budget exhaustion, unsupported games, track/untrack behavior, and conflict rules.
+- Live Steam/OpenID integration tasks are gated by explicit human approval. Until that approval is granted, implementation and testing must use mocked provider responses only.
 
-**Exit:** correct progress for test games; observable best-effort sync; manual status is not silently overwritten.
+**Mocked acceptance:** all phase acceptance criteria pass using fixtures, without external requests.
+
+**Live integration acceptance:** evaluated separately, only after external validation and explicit human approval. Live integration is not required to complete mocked development.
 
 ## Phase 4 — Curated guide system
 **Goal:** provide trustworthy step-by-step guidance for selected games.
@@ -68,7 +78,7 @@ Before real external integration, obtain explicit human approval to perform the 
 - Implement guide API and Android guide detail UI.
 - Define editorial workflow and review checklist.
 - Build a source registry and only permitted source-specific adapters; manual curation is the default.
-- Curate a bounded set for the Phase 0 pilot games, with claim-level evidence and separate rights clearance.
+- Curate a bounded set of guides for the four approved MVP pilot games, with claim-level evidence and separate rights clearance.
 - Add missable, playthrough, difficulty, prerequisite, and spoiler metadata.
 - Add source links, attribution, and verification dates.
 
@@ -79,7 +89,7 @@ Before real external integration, obtain explicit human approval to perform the 
 - Add a core remaining-achievement view and simple library filters; defer favourites and dashboard polish beyond MVP.
 - Add guide availability indicators.
 - Add recommended checklist ordering only where supported by verified guide data.
-- Add preferences and sync controls.
+- Add preferences and explicit per-game refresh controls; do not add a periodic/background Steam-sync setting.
 
 **Exit:** user can select a game, see what remains, and follow available guides without unsupported completion guarantees.
 
@@ -102,29 +112,29 @@ Prefer correctness and traceability over breadth. A small number of accurate, re
 ## Human approvals still required
 - Accepted ADRs and MVP defaults are approved; confirm any changes to them before implementation.
 - No callback pattern remains undecided: custom URL scheme with state and S256 verifier is the MVP default in ADR-003. Final route/field naming may be confirmed during implementation planning.
-- Confirm the four pilot candidates after Steam API and per-source rights checks; listed titles do not imply API accessibility or permission to reuse guides.
+- The four pilot games and IDs are approved. Validate permitted Steam API accessibility and per-source guide rights before live integration; those checks do not authorize substituting a different pilot or reusing content.
 - Approve any production dependencies, hosted services/storage location, budget or scope changes, and implementation start/milestones per `AGENTS.md`.
 
 - Explicitly approve any API-key creation, external-account connection, or live Steam/OpenID request. Mocked Phase 1 work does not authorize these actions.
 
-On disconnect, revoke the session and stop processing immediately; complete user-specific Steam-data deletion within 30 days. Empirical API/source checks are pre-integration gates, not prerequisites for starting mocked Phase 1. No API key, external account, or guide source was accessed as part of this documentation update.
+The MVP has no separate account or Steam disconnect operation. Logout revokes only the current application session and does not delete the account or its data. Account deletion disables the account, revokes all sessions, stops further processing, and follows the deletion policy above. Empirical API/source checks are pre-integration gates, not prerequisites for starting mocked Phase 1. No API key, external account, or guide source was accessed as part of this documentation update.
 
 ## Product direction roadmap proposal
 
-**Status:** Proposed from product discovery on 2026-12-14; not approved for implementation. This proposal supplements the current phased plan. It does not revise accepted ADRs, authorize an MVP scope change, or authorize external access. Preserve the current plan and accepted contracts until the product owner approves a scope decision and any required architecture/ADR changes.
+**Status:** Proposed from product discovery on 2026-12-14; not approved as a blanket implementation plan. The four-game support boundary, complete accessible Library, any-owned-game Tracking List, user-triggered Steam sync policy, server-authoritative manual guide-progress contract, separate 90-day history/account-lifetime idempotency retention, and deletion policy are approved in revised ADR-004/005/006/007. Other features remain proposals or unresolved scope. This section does not authorize external access.
 
 ### Decision gate — before expanding the MVP
 
-Resolve mandatory Steam sign-in/no guest mode; full Library versus Tracking List semantics; tracked-only achievement sync, track/untrack-triggered sync, and removal of periodic WorkManager sync against ADR-004; DLC-inclusive completion totals; guide publication/review states; cross-device manual-progress conflict handling; and which product-owner additions are actually MVP requirements. Confirm privacy, source rights, operating cost, and human approval requirements for each selected item.
+Resolve whether mandatory sign-in/no guest mode is in MVP; remaining MVP-versus-future scope; DLC data completeness; guide publication/review states; measured storage capacity, alert thresholds, and ingress controls for account-lifetime idempotency records; source rights, operating costs, privacy, and generation/notification policies. Revised ADR-004/005/006/007 define the approved sync and cross-device progress contracts; this does not approve their implementation or any live Steam access.
 
 ### Proposed delivery sequence
 
 | Priority | Proposed phase | Candidate scope and dependency |
 |---|---|---|
-| 1 | Account, Library, and Tracking List | After the decision gate, implement mandatory Steam sign-in, complete accessible-library import, and separate tracking membership/order. Keep private or unavailable Steam data distinct. Use mocked OpenID/provider behavior until the existing external-access approval gates are satisfied. |
-| 2 | Tracked-game achievements and sync | After explicit ADR-004/API reconciliation, synchronize achievements only for tracked games, on app open, track addition, or explicit per-game refresh; stop future achievement sync on removal; omit periodic background sync if that change is approved. Preserve last successful state/timestamp and report stale/partial/failure outcomes. Validate DLC schema coverage before implementing the requested DLC-inclusive denominator and recalculation. |
-| 3 | Shared achievement and progression guides | Extend the existing curated, English guide workflow with expandable/checkable steps, traditional and Game Modes sharing progress, spoiler controls, and separate achievement/general-progression entry points. Keep unsupported steps unpublished; retain claim evidence, source rights, and review. General progression guides may be included only if their phase is approved. |
-| 4 | Offline use and cross-device manual progress | Download each guide on first open, support offline step changes and pending writes, provide per-game/global cache controls and a storage limit, and apply the proposed seven-day cache retention after untracking. Treat server-authoritative progress, Last Write Wins, server timestamps, and operation history as a separate architecture/API decision before implementation. Do not mix manual progress with Steam state or weaken account-deletion rules. |
+| 1 | Account, Library, and Tracking List | Implement the approved complete accessible-library import and separate tracking membership/order. Any owned game may be tracked; mark unsupported entries `Not yet supported`. Confirm mandatory sign-in/no guest mode separately. Keep private or unavailable Steam data distinct. Use mocked OpenID/provider behavior until the existing external-access approval gates are satisfied. |
+| 2 | Tracked-game achievements and sync | Implement revised ADR-004/005: tracked supported pilot games only, app-open/track-add/per-game triggers, no periodic background Steam sync, persisted Library snapshots, preserved stale state, bounded 30-second runs, and global/item outcomes. Validate DLC schema coverage before implementing the requested DLC-inclusive denominator and recalculation. |
+| 3 | Shared achievement and progression guides | Extend the existing curated, English guide workflow with expandable/checkable steps, traditional and Game Modes sharing progress, spoiler controls, and separate achievement/general-progression entry points for approved supported games. Unsupported games have no guide access in the MVP. Any non-pilot general-progression guide scope is an unapproved future proposal requiring explicit approval; retain claim evidence, source rights, and review. |
+| 4 | Offline use and cross-device `guide_step_progress` | Implement revised ADR-005's progress read/write contract, server-authoritative receipt-time Last Write Wins with sequence tie-breaker, request-bound operation IDs, canonical responses, 90-day detailed history, and account-lifetime minimal idempotency records that replay the original result after history expiry; then add the Room outbox and guide cache. Delete `manual_achievement_state`, `guide_step_progress`, and both operation-record classes on account deletion; reject and purge delayed client operations after revocation. Measure storage growth and establish capacity-based alerts and ingress controls before deployment without expiring records. Provide per-game/global cache controls and a storage limit; do not mix guide-step progress with achievement state or weaken account-deletion rules. |
 | 5 | Guide generation and maintenance | Only after separate approval of source access/rights, cost, review, and publication workflow: add demand-aware, deduplicated generation jobs; use the updated priority (unlocked state, rarity/difficulty, collective demand, arrival); publish only evidence-supported steps, mark incomplete coverage clearly, and never publish an empty or speculative guide. Add selective source monitoring as a review trigger, never an automatic replacement. |
 | 6 | Community validation and ratings | Add per-step validation/report states and review thresholds, suggestion intake, and game difficulty estimates/community ratings only after moderation, evidence, Steam-completion weighting, rating aggregation, sample-size, privacy, and abuse policies are defined. Reputation remains deferred. |
 | 7 | Profile, journey, and rewards | Add the dashboard/profile summaries, one global XP/level curve, progress history, completion presentations, and purely visual earned cosmetics after XP/anti-farming and privacy decisions. Keep detailed statistics in Profile. New-achievement celebrations are in-app and deduplicated; they do not imply push notifications. |

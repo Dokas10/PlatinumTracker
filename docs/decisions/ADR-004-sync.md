@@ -1,15 +1,58 @@
-# ADR-004: Sync is idempotent and best-effort
+# ADR-004: User-triggered Steam sync is idempotent and best-effort
 
-**Status:** Accepted
+**Status:** Accepted, revised 2026-12-15. This revision supersedes the earlier periodic-sync policy and aligns with the approved run/item outcome contract; see Decision history.
 
-Periodic WorkManager sync requires explicit opt-in and is disabled by default. The settings toggle revokes consent immediately, cancels scheduled work, and the backend rejects later background-triggered requests. App-open sync and user-requested manual sync remain available without background-sync consent. `POST /sync` is synchronous and returns a run ID with per-game outcomes.
+## Decision
 
-When `app_id` is omitted, sync refreshes the accessible library first, then achievements for owned pilot App IDs only, in the documented order: 620, 413150, 1145360, 105600. A request may instead name exactly one owned `app_id` for an explicitly selected game, including a non-pilot title; it refreshes only that game and does not refresh the library or fan out. Use cached shared schemas where available. Stop dispatching work at the 30-second overall budget and report completed, timed-out, and not-processed items, including the library outcome.
+Steam synchronization is user-triggered. Periodic, scheduled, or other background Steam synchronization is not permitted; no background-sync consent setting or Steam WorkManager job exists.
 
-Allow one in-flight sync per user, enforced by a database-backed per-user lock. Check account status and background consent before examining or replaying an idempotency key. Every request carries an `Idempotency-Key` UUID. Repeating the same key and payload returns the same run/result; reusing a key with a different payload returns `409 idempotency_conflict`. A concurrent request with the same payload but a different key returns `202` with the active `run_id` and status URL; a concurrent request with a different payload returns `409 sync_in_progress` with the active `run_id`. Neither starts duplicate work. Apply a 15-minute per-user cooldown measured from each accepted run; app-open and background requests observe it. Permit one explicit Sync Now bypass per cooldown window; accepting it starts a new window. Reject further bypasses with the next eligible sync time.
+The backend refreshes and persists the complete accessible Steam Library separately from achievement synchronization. Full achievement and achievement-guide support is initially limited to Portal 2 (620), Stardew Valley (413150), Hades (1145360), and Terraria (105600). Other accessible owned games remain visible with the user-facing label **Not yet supported**. Any owned Library game may be added to Tracking, but unsupported games cannot synchronize achievements or access achievement guides. Support is determined by the supported-catalog registry, not Library visibility.
 
-Use a 5-second timeout per Steam call and at most one retry for transient failures. Overall status is `complete`, `partial`, `timed_out`, or `cancelled`; per-game outcomes make failed, timed-out, unavailable, cancelled, and not-processed work explicit. Cache shared schemas separately from per-user progress and report last successful refresh.
+Supported Steam triggers are:
 
-**Consequence:** Define cache lifetimes before implementation. Manual state is never overwritten. Background consent and the in-flight lock are checked before each Steam call; revoking background consent cancels only queued/in-flight background sync, while disconnect cancels all sync and prevents subsequent Steam calls. The MVP does not need a queue service.
+1. **App open:** refresh the accessible Library, then synchronize achievements only for tracked supported games.
+2. **Tracking addition:** after tracking membership is persisted, request achievement synchronization for that one game only when supported. Adding an unsupported game persists Tracking membership but starts no Steam request or sync run.
+3. **Per-game refresh:** synchronize only the selected game, which must be owned, tracked, and supported; do not refresh the Library or fan out.
 
-**Validation gate:** Phase 1 exercises sync through mocked Steam fixtures only. Live Steam API requests or external-account connections require explicit human approval, and real provider integration waits for approved validation results.
+The request for a supported tracking-add sync is subject to the per-user cooldown. If rejected by cooldown, keep the Tracking List change; report `sync_cooldown`. A later eligible app-open sweep or explicit refresh is the only retry mechanism. This is not a background job or deferred server queue.
+
+An accepted app-open run refreshes and persists a Library snapshot. Each successful refresh receives a new `snapshot_id`, including when the contents are unchanged. The sync response returns the latest successful `snapshot_id`; the Android client uses it to fetch the persisted snapshot from `GET /api/v1/library`. That GET never calls Steam. If refresh fails, preserve the prior snapshot and its ID and expose its stale timestamp/state.
+
+Before each achievement provider dispatch, verify that the game remains tracked and is in the supported pilot set. If a game is removed from Tracking during a run, do not start further calls for it. An already-issued call may finish and its observed result may be stored with its observation time. Account deletion prevents subsequent provider calls; unfinished work is reported as `not_processed`.
+
+## Time, rate, and concurrency safeguards
+
+- Each accepted run has a 30-second overall budget, including Library refresh and achievement calls.
+- Each Steam call has a 5-second timeout and at most one retry for a transient failure. Start a retry only if it can fit within the remaining overall budget.
+- Allow one active sync run per user, enforced by a database-backed lock. Coalesce identical in-flight work where possible; do not launch duplicate provider calls.
+- Every request carries an `Idempotency-Key` UUID. Repeating the same key and payload returns the same run/result; reusing the key with a different payload returns `409 idempotency_conflict`. Concurrent identical payloads with different keys return `202` with the active run/status URL; a conflicting payload returns `409 sync_in_progress`.
+- Retain the 15-minute per-user cooldown from each accepted run. App-open and tracking-add requests observe it. One explicit per-game refresh may bypass the cooldown per user per window; accepting the bypass starts a new cooldown window. Further bypasses are rejected with the next eligible time. A cooldown rejection starts no provider work and returns `429 sync_cooldown` with `retry_at`.
+- Apply backend Steam rate limits in addition to the product cooldown. Preserve completed results on failure; do not hide errors or convert them into a successful-looking empty result.
+
+## Large Tracking Lists and outcomes
+
+At the start of an app-open run, snapshot the user's tracked games and select only supported pilot entries. Dispatch oldest `last_attempted_at` first (never-attempted first), using Tracking List order as a stable tie-breaker. This scheduling order is internal and does not change the user's displayed order. Persist attempt times so successive app-open runs make progress without a separate queue.
+
+`running` is a transient status. Final run statuses are:
+
+- `completed`: every planned work item succeeded.
+- `partially_completed`: at least one item succeeded and at least one item failed, timed out, or was not processed.
+- `failed`: no planned work item succeeded.
+
+Each planned item—the Library refresh when requested, and each eligible tracked supported game's achievement sync—has an independent outcome: `success`, `failed`, `timed_out`, or `not_processed`. A private/unavailable Library result is an item `failed` outcome with a distinct `data_status`/error code; it never replaces the last successful snapshot. A call exceeding its timeout is `timed_out`; unstarted work at the 30-second deadline or after account deletion is `not_processed`. Unsupported or untracked games are not planned items and are never dispatched. Invalid targeted requests are rejected before creating a run.
+
+App-open always plans a Library refresh, including when no supported games are tracked. A valid targeted request plans exactly one supported-game item. Therefore an accepted run never has zero planned items; invalid or no-op targeted requests return an error without a success-shaped run. Cooldown rejections likewise create no run.
+
+Stop dispatching at the 30-second deadline and retain completed results. The only retry mechanism for failed or not-processed work is a later app open or explicit refresh. Removing a game mid-run does not retroactively invalidate an already completed or already-issued call, but no later call may be dispatched for it.
+
+## Consequences
+
+- Preserve stale `steam_achievement_state` observations and their successful synchronization timestamps. Steam synchronization never overwrites `manual_achievement_state` or `guide_step_progress`. The app remains usable offline or when Steam is unavailable and identifies stale information.
+- Cache shared achievement schemas separately from per-user Steam observations.
+- Offline `guide_step_progress` delivery is independent and must never trigger Steam calls.
+- Keep synchronization synchronous in the existing API process; this ADR does not add a queue service.
+- Phase 1 uses mocked provider responses only. This decision does not authorize API-key creation, external-account connection, live Steam/OpenID requests, or guide-source access.
+
+## Decision history
+
+The previous accepted version required opt-in, disabled-by-default periodic WorkManager sync and specified an unscoped Library refresh followed by achievements for the owned pilot games; an explicit single-game request could also target a non-pilot game. This revision replaces those sync rules with user-triggered sync, the four-game achievement-support boundary, and explicit final run/item outcomes. Its timeout, retry, idempotency, lock, cooldown, and stale-data safeguards are retained and adapted. The prior text remains available in repository history.
