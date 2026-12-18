@@ -12,6 +12,18 @@ MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 DEFAULT_DATABASE_PATH = Path(__file__).parents[2] / "data" / "platinum_tracker.sqlite3"
 
 
+def _execute_migration(connection: sqlite3.Connection, script: str) -> None:
+    # executescript would commit the transaction protecting the version check.
+    # Let SQLite recognize statement boundaries, including quoted semicolons.
+    start = 0
+    for end, char in enumerate(script, 1):
+        if char == ";" and sqlite3.complete_statement(script[start:end]):
+            connection.execute(script[start:end])
+            start = end
+    if script[start:].strip():
+        connection.execute(script[start:])
+
+
 class Database:
     """Connection factory; migrations are explicit and safe to re-run."""
 
@@ -47,19 +59,16 @@ class Database:
                 "(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT "
                 "(strftime('%Y-%m-%dT%H:%M:%fZ','now')))"
             )
-            applied = {
-                row["version"]
-                for row in connection.execute("SELECT version FROM schema_migrations")
-            }
             for migration_path in sorted(MIGRATIONS_DIR.glob("*.sql")):
                 version = migration_path.stem
-                if version in applied:
-                    continue
-                script = migration_path.read_text(encoding="utf-8")
-                safe_version = version.replace("'", "''")
-                connection.executescript(
-                    "BEGIN IMMEDIATE;\n"
-                    f"{script}\n"
-                    "INSERT INTO schema_migrations(version) VALUES ('"
-                    f"{safe_version}');\nCOMMIT;"
-                )
+                with connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    applied = connection.execute(
+                        "SELECT version FROM schema_migrations WHERE version = ?", (version,)
+                    ).fetchone()
+                    if applied is not None:
+                        continue
+                    _execute_migration(connection, migration_path.read_text(encoding="utf-8"))
+                    connection.execute(
+                        "INSERT INTO schema_migrations(version) VALUES (?)", (version,)
+                    )
