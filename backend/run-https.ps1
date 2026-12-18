@@ -45,15 +45,26 @@ if (-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)) {
     $pythonPath = $pythonCommand.Source
 }
 
+$useLocalSettings = -not (Test-Path Env:AUTH_BASE_URL) -and -not (Test-Path Env:ALLOWED_HOSTS)
 Push-Location $backendRoot
 try {
+    # Leave explicit settings (including partial configuration) for backend validation.
+    if ($useLocalSettings) {
+        $env:AUTH_BASE_URL = 'https://10.0.2.2:8000'
+        $env:ALLOWED_HOSTS = '10.0.2.2,localhost,127.0.0.1'
+    }
     & $pythonPath -m uvicorn app.main:app `
+        --no-proxy-headers `
         --host 127.0.0.1 `
         --port 8000 `
         --ssl-certfile $certificatePath `
         --ssl-keyfile $privateKeyPath
     $uvicornExitCode = $LASTEXITCODE
 } finally {
+    if ($useLocalSettings) {
+        $env:AUTH_BASE_URL = $null
+        $env:ALLOWED_HOSTS = $null
+    }
     Pop-Location
 }
 

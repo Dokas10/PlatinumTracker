@@ -10,6 +10,7 @@
 **/.coverage.*
 **/htmlcov/
 **/coverage.xml
+/backend/data/
 
 # Gradle, Kotlin and Android generated/local state
 **/.gradle/
