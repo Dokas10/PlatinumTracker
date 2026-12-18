@@ -10,6 +10,7 @@
 **/.coverage.*
 **/htmlcov/
 **/coverage.xml
+/backend/coverage.json
 /backend/data/
 
 # Gradle, Kotlin and Android generated/local state
@@ -32,7 +33,7 @@ local.properties
 # Local HTTPS development certificates and private keys
 /backend/dev-certs/
 /android/app/src/debug/res/raw/local_dev_ca.pem
-**/rootCA-key.pem
+**/rootCA.pem
 **/*-key.pem
 **/*.key
 
