@@ -21,7 +21,8 @@ The product direction in §14 records additional product-owner requirements and 
 | Steam sync | Synchronization can be triggered by app opening, adding a game to Tracking, or explicitly requesting a per-game refresh. |
 | Sync behavior | Synchronous backend request; 30-second overall budget, 5-second per-call timeout, at most one transient retry, 15-minute per-user cooldown and one manual per-game bypass per window |
 | Sync scope | Full accessible Library is separate from the Tracking List; achievement sync is limited to tracked supported pilot games |
-| App session | Single-use 2-minute handoff; opaque session expires after 30 days; Android token stored in Keystore-backed encrypted storage |
+| Authentication gate | Authentication is required from first launch before any application functionality; no guest mode is supported. |
+| Authentication TTLs | Login attempt: 10 minutes from creation, with expired records retained for 24 hours; single-use authentication handoff: 2 minutes; authenticated session: 30 days; Android token stored in Keystore-backed encrypted storage |
 | Development | Supervised; human approval before implementation milestones and merges |
 | Budget | Zero-cost tools/services where feasible |
 | Backend | Python + FastAPI |
@@ -34,13 +35,17 @@ This table describes the current project baseline. New requirements and ideas ca
 ## 3. MVP scope
 
 ### Steam account and library
+- Require an authenticated session before first launch access to the Library, Tracking, or any other application functionality. Guest mode is not supported. Phase 1 uses mocked authentication only; this does not authorize live Steam/OpenID requests.
 - Associate a Steam account using Steam OpenID.
 - Obtain SteamID64; never ask for or store the Steam password.
 - Import owned games where Steam privacy settings and API access permit.
 - Show game name, app ID, playtime when available, and permitted artwork.
 - Explain when private profile/game details prevent retrieval.
 - Keep Steam Web API credentials on the backend only.
-- The MVP has no separate account or Steam disconnect operation. Logout revokes only the current application session and preserves the account and all stored data. Account deletion immediately disables the account, revokes all sessions, cancels further processing, and deletes `manual_achievement_state`, `guide_step_progress`, detailed guide-progress operation history, guide-progress idempotency records, and server-side pending guide-progress operations before responding. Remaining Steam-derived data may use pending cleanup for no more than 30 days.
+- The MVP has no separate account or Steam disconnect operation. Logout revokes only the current application session and preserves the account and all stored data. Account deletion immediately disables the account, revokes all sessions, and stops further processing. Before a successful response, delete the account/authentication records and all user-specific records required for immediate deletion, including `manual_achievement_state`, `guide_step_progress`, detailed guide-progress operation history, guide-progress idempotency records, and server-side pending guide-progress operations. If mandatory synchronous deletion fails after deactivation and session revocation, durably persist a pending deletion operation before returning HTTP `503` with `error.code: "deletion_incomplete"`. Keep the account disabled, reject account-scoped operations, and automatically retry idempotently, including after server restarts; monitor failed attempts, pending-operation age, and repeated failures. Remove the pending operation when mandatory cleanup completes. Do not report successful deletion until mandatory cleanup completes; retain no authentication tombstone, revoked-session hash, or other identifying authentication record after successful deletion. Unknown, expired, or revoked tokens return HTTP `401 invalid_session`; Android treats this as an invalid session, not proof of account deletion, and clears the local session and pending offline user operations for that authentication context. A `202` may represent remaining Steam-derived cleanup only, for no more than 30 days. No external queue, new infrastructure, or additional dependency is authorized for recovery.
+- If an initial deletion transaction's commit outcome is uncertain, reconcile persisted state first: `active` plus no operation means the transaction did not start and a new deletion attempt may be considered; `deleting` plus an operation means it committed and that operation must be reused; `deleting` plus no operation is Decision 24's inconsistent state and follows Decision 25's fail-closed handling with existing generic server-error behavior; account and operation both absent means deletion is complete. Return HTTP `503 deletion_status_unknown` only when persisted state cannot be reliably determined. Never start a duplicate operation, begin cleanup without confirming the durable operation exists, or claim deletion started/completed while state is unknown.
+- If the final transaction removing the account and pending deletion operation cannot be reconciled, return HTTP `503 deletion_finalization_unknown` with the approved response body in §8. Reconcile before retrying: absent account and operation means deletion completed; a `deleting` account with its operation resumes recovery; a `deleting` account without its operation is Decision 24's inconsistent state and follows Decision 25; an `active` account without an operation is the normal state and is not proof of completion. Never report success without confirmation, recreate the user, or reactivate the account.
+- `status = active` with no pending deletion operation is normal; a new deletion request may begin the approved atomic transaction. `status = deleting` with a pending operation resumes recovery. `status = deleting` without a pending operation is inconsistent: fail closed, preserve its status, never reactivate it or recreate the operation, do not perform destructive cleanup or report completion, emit a sanitized operational error without identifiers, and require explicit reconciliation. Apply the existing generic server-error behavior; do not add a deletion-specific HTTP status or error code. Android handles this as a generic server error without treating the account as deleted, terminating the session, automatically retrying, or initiating another deletion request; explicit reconciliation is required before proceeding.
 
 **Initial limitation:** support publicly accessible Steam profile/game details first. Do not promise access to private libraries.
 
@@ -119,11 +124,13 @@ Keep Steam achievement metadata, Platinum Tracker guide content, and external so
 ## 5. Primary user journeys
 
 ### Connect Steam
+On first launch, an unauthenticated user must complete the authentication flow before accessing any application screen or feature. There is no guest-mode fallback. Phase 1 uses a clearly identified mock identity; real Steam/OpenID integration requires separate explicit approval.
+
 1. User chooses Connect Steam.
-2. Android opens backend-controlled Steam OpenID flow in browser/custom tab.
-3. Steam authenticates the user.
+2. Android starts a backend-controlled Steam OpenID login attempt, receives its non-authorizing `attempt_id`, and opens the authorization URL in a browser/custom tab. Each attempt is valid for 10 minutes from creation; expired records are retained for 24 hours after expiry and then purged. The server validates expiry; client-side timers are not authoritative. Under Decision 29, retained-expired, unknown, and purged attempts all return the same HTTP `410 Gone` response with `error.code: "login_attempt_expired"` and the existing message, without revealing whether an attempt existed or was purged. Android abandons the attempt and starts a new one without clearing an existing authenticated session. Retention does not extend validity, and this response is not `401 invalid_session`.
+3. In a real Steam flow, Steam authenticates the user. Phase 1 uses only a synthetic mock identity; it is not Steam verification and must always be presented as mock, never as a real Steam account.
 4. Backend validates OpenID and obtains SteamID64.
-5. App exchanges a single-use handoff for a 30-day opaque session, not a Steam API key. The token is stored in Android Keystore-backed encrypted storage and never placed in a URL.
+5. The callback contains only the non-authorizing `attempt_id` or is bare. Android submits `attempt_id` and the PKCE verifier over verified HTTPS; the backend validates them and atomically consumes the single-use 2-minute handoff. The backend returns the access token only in the HTTPS response body. The resulting opaque authenticated session expires after 30 days, is not a Steam API key, and is stored in Android Keystore-backed encrypted storage. No authentication credential appears in a URL.
 6. App requests the accessible library.
 
 ### Review a game
@@ -154,7 +161,7 @@ Show an explicit “Guide not available yet” state and permitted external link
 - Guide workflow: manual curation by default; source-specific adapters only where access and reuse rules are documented. No unrestricted generic scraper.
 - Editorial status (draft, needs_review, verified, deprecated) is separate from rights clearance.
 - Start as one Android application and one backend deployment. Organize by feature/domain/data boundaries; add modules or infrastructure only when an identified need and human approval justify them.
-- Pending account-deletion cleanup and expired guide-operation-history purges run at startup and hourly in the backend process; no external queue or scheduler is required.
+- Pending account-deletion recovery runs in the backend process using the approved recovery policy: startup scan, 30-second polling, stored retry eligibility, leases, and idempotent cleanup. Expired guide-operation-history purges also run in the backend process. No external queue or scheduler is required.
 - Tests: Android unit/UI tests where practical; backend pytest and API contract tests.
 
 ### Android module proposal
@@ -202,14 +209,58 @@ Conceptual only; review before implementation.
 
 **GuideProgressIdempotency:** one minimal record per accepted `(user_id, operation_id)`, containing the complete request identity/payload, original operation receipt timestamp/sequence, original canonical result including its timestamp/sequence, and response-contract version needed to reproduce the original response exactly. Retain while the account exists; this record is separate from 90-day history and is deleted on account deletion. Do not retain client/device metadata or unrelated request data.
 
+**Approved Phase 1A account-deletion persistence design:** The SQLite tables, columns, CHECK constraints, foreign keys/cascades, indexes, state transitions, leases, and atomic cleanup lifecycle are defined in the [Phase 1A technical readiness proposal](docs/phase1a-technical-readiness-proposal.md) and ADR-006. M2 implements the catalog (`0001_initial.sql`) and authentication (`0002_auth_persistence.sql`) migrations; the M3 account-deletion persistence design (`pending_account_deletions`) and recovery processing remain approved in design only and are not implemented or authorized. `deletion_worker_health` is optional when an equivalent process heartbeat exists.
+
 ## 8. Initial API contract proposal
 
 Illustrative routes, subject to review:
-- `POST /api/v1/auth/steam/login` — begins OpenID and returns the Steam authorization URL.
-- `GET /api/v1/auth/steam/callback` — browser callback; validates OpenID and redirects with a short-lived handoff code and state.
-- `POST /api/v1/auth/steam/exchange` — exchanges the code and app verifier for the 30-day app session.
+- `POST /api/v1/auth/steam/login` — creates a mock login attempt and returns an HTTPS mock authorization URL and a non-authorizing attempt reference.
+- `GET /api/v1/auth/mock/authorize` — Phase 1 backend mock authorization endpoint (Decision 30); validates the login attempt, atomically creates the single-use handoff, and redirects to the distinct Android custom-scheme callback (`platinumtracker://auth/callback?attempt_id=<non-authorizing-attempt-reference>` or a bare callback), never returning a credential.
+- `POST /api/v1/auth/steam/exchange` — submits `attempt_id` and the PKCE verifier over verified HTTPS; validates the attempt and consumes the single-use handoff to return the 30-day app session.
 - `POST /api/v1/auth/logout`
-- `DELETE /api/v1/account` — immediately disable the account and revoke all sessions; cancel sync; synchronously delete `manual_achievement_state`, `guide_step_progress`, detailed operation history, minimal idempotency records, and server-side pending guide-progress operations before responding; delete Steam-derived data synchronously where possible, otherwise complete pending cleanup within 30 days. A `202` may represent remaining Steam-derived cleanup only.
+- `DELETE /api/v1/account` — immediately disable the account and revoke all sessions; stop further processing; synchronously delete account/authentication records and all user-specific records required for immediate deletion, including `manual_achievement_state`, `guide_step_progress`, detailed operation history, minimal idempotency records, and server-side pending guide-progress operations before a successful response. If mandatory deletion fails, durably persist a pending deletion operation before returning `503` with `error.code: "deletion_incomplete"`. Keep the account disabled, reject account-scoped operations, automatically retry idempotently, including after restarts, and monitor failures, pending-operation age, and repeated failures; remove the pending operation when mandatory cleanup completes. Never report success until mandatory cleanup completes. A `202` may represent remaining Steam-derived cleanup only and only after mandatory cleanup succeeds; complete it within 30 days. After successful deletion, retain no authentication tombstone, revoked-session hash, or other identifying authentication record. Unknown, expired, or revoked tokens return `401 invalid_session`; Android treats this as invalid authentication, not proof of account deletion. No external queue, new infrastructure, or additional dependency is authorized.
+- If the initial account-deletion transaction cannot commit, return HTTP `503 Service Unavailable` with this response and make no partial state change or deletion attempt:
+
+  ```json
+  {
+    "error": {
+      "code": "deletion_not_started",
+      "message": "Account deletion could not be started. Please try again."
+    }
+  }
+  ```
+
+  A client may safely retry. If commit outcome is uncertain, reconcile against persisted state first and reuse any existing pending operation; do not create a duplicate operation. If the backend cannot reconcile whether the initial transaction committed, return HTTP `503 Service Unavailable` with:
+
+  ```json
+  {
+    "error": {
+      "code": "deletion_status_unknown",
+      "message": "Account deletion status could not be confirmed. Please try again later."
+    }
+  }
+  ```
+
+  Do not start another deletion operation, run cleanup without confirming the durable operation exists, or claim deletion started/completed while the state is unknown. This differs from `deletion_not_started` (confirmed rollback) and `deletion_incomplete` (deletion durably started but mandatory cleanup failed).
+
+  For initial-transaction reconciliation, `active` with no pending operation means the transaction did not start successfully and a new deletion attempt may be considered. `deleting` with a pending operation means the transaction committed; reuse that operation and resume its durable lifecycle. `deleting` without a pending operation is the Decision 24 inconsistent state; apply Decision 25's fail-closed behavior and existing generic server-error handling, without recreating the operation or running cleanup. Do not map this known state to `deletion_status_unknown` or add a deletion-specific HTTP status or error code. Account and operation both absent means deletion is complete. Use `deletion_status_unknown` only when persisted state cannot be reliably determined.
+
+  If the final transaction removing the account and pending deletion operation cannot be reconciled, return HTTP `503 Service Unavailable` with:
+
+  ```json
+  {
+    "error": {
+      "code": "deletion_finalization_unknown",
+      "message": "Account deletion completion could not be confirmed. Please try again later."
+    }
+  }
+  ```
+
+  Reconcile persisted state before retrying. Account absent with no operation means deletion is complete. A `deleting` account with its operation resumes recovery. A `deleting` account without its operation is the Decision 24 inconsistent state: apply Decision 25's fail-closed behavior, preserve its status, never reactivate it or recreate the operation, do not run cleanup, emit a sanitized operational error, and require explicit reconciliation. Use existing generic server-error behavior; Android must not infer deletion, terminate the current session, automatically retry, or initiate another deletion request. An `active` account without an operation is the normal state, not the Decision 24 inconsistency; a new deletion request may start the initial atomic transaction. If persisted state cannot be reliably determined, return the existing `503 deletion_finalization_unknown`. Never report success without confirmation. This final-transaction contract is distinct from initial-transaction `503 deletion_status_unknown`.
+
+  **Approved recovery policy:** After synchronous mandatory cleanup fails, use Equal Jitter from the very first retry: the initial exponential backoff interval is 30 seconds, and the actual delay is randomly selected between 50% and 100% of that interval (15–30 seconds for the first retry). Double the interval after each failure, cap it at one hour, and retry indefinitely until mandatory deletion completes. Scan for due pending operations at backend startup and poll every 30 seconds without bypassing a stored future retry time. Workers claim an operation with a five-minute lease and renew it every minute. An expired lease makes the operation reclaimable after a worker crash; cleanup must be idempotent and a stale worker must not finalize work after losing its claim. Recovery never reactivates an account. On successful mandatory deletion, remove the pending operation and all remaining account/authentication identifiers; retain no authentication tombstones, revoked-session hashes, or other identifying authentication records.
+
+  **Approved monitoring:** Use structured backend logs, metrics, and worker heartbeat. Warning: pending deletion older than 15 minutes; at least 3 consecutive cleanup failures; due operation unclaimed for more than 60 seconds after becoming eligible; or expired lease unrecovered for more than 60 seconds. Page: pending deletion older than 1 hour; at least 5 consecutive cleanup failures; no worker poll/heartbeat for more than 2 minutes; due operation unclaimed for more than 5 minutes after becoming eligible; or the same operation has at least 2 lease expirations within 15 minutes. Measure due-operation delay from its retry-eligibility timestamp (`next_attempt_at_ms` or `lease_expires_at_ms`). Never log tokens, Steam IDs, token hashes, account identifiers, or sensitive raw exception data. External alert delivery may be selected later; no provider, integration, queue, service, or new dependency is authorized.
 - `GET /api/v1/me`
 - `GET /api/v1/library?snapshot_id=<optional>&cursor=<optional>&limit=<optional>` — latest persisted complete accessible Library snapshot with explicit per-game support/stale status and `snapshot_id`; never calls Steam.
 - `GET /api/v1/me/tracked-games`, `PUT`/`DELETE /api/v1/me/tracked-games/{app_id}`, and `PUT /api/v1/me/tracked-games/order` — separate owned-game tracking membership and display order.
@@ -225,6 +276,36 @@ Illustrative routes, subject to review:
 - `PUT /api/v1/me/guides/{guide_id}/versions/{guide_version}/steps/{step_id}/progress` — idempotent server-authoritative `guide_step_progress` with server-receipt-time LWW and sequence tie-breaker; offline clients retain operations locally until acknowledged.
 - Sync does not enqueue a background Steam job in the MVP. Offline guide-progress delivery is independent and never triggers Steam calls.
 
+The `POST /api/v1/auth/steam/exchange` response identifies its authentication provider. In Phase 1 mock mode, it must use this response:
+
+```json
+{
+  "access_token": "<opaque-random-token>",
+  "token_type": "Bearer",
+  "expires_at": "<UTC timestamp>",
+  "identity_source": "mock",
+  "mock_subject": "fixture-user-001",
+  "steamid64": null
+}
+```
+
+`mock_subject` identifies only the synthetic fixture identity. Never fabricate or derive a SteamID64 for a mock identity, and never present a mock identity as a real Steam account. A future real Steam provider may return `identity_source: "steam"` with a genuine decimal SteamID64 only after separate human approval.
+
+Use a reference-based callback: `platinumtracker://auth/callback?attempt_id=<non-authorizing-attempt-reference>` or a bare callback. URLs must never contain authorization codes, handoff credentials, PKCE verifiers, bearer tokens, or other authentication credentials. Android sends `attempt_id` and the PKCE verifier to the backend over verified HTTPS. The backend validates the attempt and verifier, atomically consumes the single-use handoff, and returns the access token only in the HTTPS response body.
+
+Login attempts are valid for 10 minutes from creation. The backend stores SHA-256 state hashes and PKCE challenges, never PKCE verifiers. Expired attempt records are retained for 24 hours after expiry, then purged; retention does not extend validity. Under Decision 29, retained-expired, unknown, and purged attempts all use the same HTTP `410 Gone` contract below. Do not reveal whether an attempt existed or was purged, introduce another error code, or use HTTP `401 invalid_session` for an attempt error. Android abandons the current attempt and starts a new one; it does not clear an existing authenticated session because of this response. Periodic cleanup removes consumed or expired handoff records.
+
+```json
+{
+  "error": {
+    "code": "login_attempt_expired",
+    "message": "The authentication attempt has expired. Please start again."
+  }
+}
+```
+
+Expired attempts cannot be reused. Android abandons the attempt and requires a new authentication attempt. Server-side expiry is authoritative; client-side timers are informational. Decision 29 applies the same `410 login_attempt_expired` response to unknown and purged attempts, without revealing attempt existence. Android must not clear an existing authenticated session because of this response. This attempt error is distinct from HTTP `401 invalid_session`, which applies to unknown, expired, or revoked authenticated session tokens. Handoffs expire two minutes after creation and are single-use; consumed or expired handoff records are removed through periodic cleanup. Authenticated sessions expire after 30 days.
+
 Use pagination where appropriate, consistent error responses, and API versioning.
 Keep public guide/catalog reads distinct from authenticated user library/progress routes. Enforce ownership for all user-specific reads and writes.
 The concise JSON request/response defaults are recorded in [ADR-005](docs/decisions/ADR-005-api-contract.md); callback security is recorded in [ADR-003](docs/decisions/ADR-003-auth-session.md).
@@ -234,19 +315,28 @@ Achievement-state reads and `manual_achievement_state` mutations require an owne
 The initial catalog contract returns only the four pilot entries in documented order and marks the response `data_source: "fixture"`. It does not imply Steam API availability, user ownership, playtime, or artwork; unavailable artwork and metadata timestamps are `null` until permitted data is established.
 
 ## 9. Security, privacy, reliability
+
 - Steam Web API key is backend-only and supplied through environment variables/secrets.
 - Never commit credentials, session secrets, or private user data.
-- Never request/store Steam password.
-- Validate OpenID responses and callback parameters server-side.
-- Use HTTPS for session exchange and Steam API calls. Session token is opaque, expires after 30 days, and is stored in Android Keystore-backed encrypted storage; only its hash is stored server-side. Logout revokes only the current application session; the MVP has no refresh flow and no separate account or Steam disconnect operation. Session expiration does not trigger account deletion.
-- Minimize personal data and explain Steam privacy limitations.
-- Retrieve Steam data only through the approved synchronization triggers: app opening, adding a supported game to Tracking, or explicitly requesting a per-game refresh. Do not make Steam requests through any other trigger; document stored data, retention, and storage country before collection. On account deletion, stop processing and delete `manual_achievement_state`, `guide_step_progress`, detailed history, idempotency records, and server-side pending guide-progress operations before responding. Retain minimal non-identifying operational logs for 30 days. Provide account deletion; there is no separate disconnect operation in the MVP.
-- Steam synchronization is limited to app-open, Tracking-add, and explicit per-game refresh. No periodic or automatic background Steam requests are made.
-- `DELETE /api/v1/account` disables the account and revokes all sessions before canceling sync. It immediately deletes `manual_achievement_state`, `guide_step_progress`, detailed operation history, idempotency records, and server-side pending guide-progress operations without retention or anonymization; these deletions complete before either `204` or `202`. Steam-derived cleanup may return `202 deletion_pending` and retry at startup/hourly, completing within 30 days. Delayed offline guide-progress operations are rejected after revocation and deleted from the client outbox.
+- Never request or store Steam passwords.
+- Validate OpenID responses and callback parameters server-side. This requirement does not authorize live Steam/OpenID requests or external-account connections; real Steam/OpenID integration requires separate explicit approval.
+- Authentication session exchange must use HTTPS in every environment, including local development. Local development requires a trusted development certificate and appropriate certificate-trust configuration in the Android development environment; no HTTP exception or insecure fallback is permitted. Production certificate and hosting configuration remain separate deployment concerns and are not authorized by this decision. Steam API calls must also use HTTPS.
+- The session token is opaque, expires after 30 days, and is stored in Android Keystore-backed encrypted storage; only its hash is stored server-side. Logout revokes only the current application session. The MVP has no refresh flow and no separate account or Steam disconnect operation. Session expiration does not trigger account deletion.
+- Approved Phase 1A local HTTPS architecture: each developer uses an individual local CA; the backend certificate includes `10.0.2.2` as an IP SAN; Uvicorn provides native TLS; Android app trust is configured only in the debug build; hostname/IP verification remains enabled; and cleartext traffic is disabled completely. The production URL, certificates, and hosting remain separate deployment decisions.
+- The approved Windows development certificate workflow uses mkcert installed via Chocolatey. Each developer runs `mkcert -install`, issues a backend leaf certificate for `10.0.2.2`, copies only the public CA certificate to an ignored Android debug resource, and uses debug-only Network Security Configuration. Uvicorn serves the certificate with native TLS; renew leaf certificates with the same CA. See [the local HTTPS development guide](docs/local-https-development.md) for setup commands, emulator trust, renewal, and key-handling details.
+- Minimize personal data and explain Steam privacy limitations. Document stored data, retention, and storage country before collection.
+- Retrieve Steam data only through the approved synchronization triggers: app opening, adding a supported game to Tracking, or explicitly requesting a per-game refresh. Do not make Steam requests through any other trigger. Steam synchronization is limited to these triggers; no periodic or automatic background Steam requests are permitted.
+- On account deletion, stop processing and delete `steam_achievement_state`, `manual_achievement_state`, `guide_step_progress`, detailed operation history, idempotency records, and server-side pending guide-progress operations before reporting successful deletion. These records must be deleted without retention or anonymization.
+- `DELETE /api/v1/account` must disable the account and revoke all sessions before stopping further processing. It must delete the account, authentication records, and all user-specific records required for immediate deletion, including `steam_achievement_state`, `manual_achievement_state`, `guide_step_progress`, detailed operation history, idempotency records, and server-side pending guide-progress operations. Do not retain authentication tombstones, revoked-session hashes, or other identifying authentication records after successful deletion.
+- If mandatory deletion fails, durably persist a pending deletion operation before returning `503 deletion_incomplete`. Keep the account disabled, reject account-scoped operations, and retry the deletion idempotently, including after server restarts. Do not reactivate the account or report successful deletion until mandatory cleanup is complete. Monitor failed attempts, pending-operation age, and repeated failures; remove the pending operation when mandatory cleanup completes.
+- Return `204 No Content` only when mandatory deletion is complete and no residual Steam-derived cleanup remains. A `202 Accepted` response (`deletion_pending`) is permitted only after mandatory deletion has completed successfully, including deletion of the account, authentication records, and all required user-specific data. The account must no longer exist, and no identifying authentication records or tombstones may remain. Only residual Steam-derived data may remain pending. Track this work through a separate residual-cleanup recovery record, distinct from the account-deletion operation. This record must contain no account or authentication identifiers and must be limited exclusively to completing residual Steam-derived cleanup. Retry pending work at backend startup and hourly while running. All residual Steam-derived cleanup must complete within 30 days, represented by `deletion_due_by`. Retries must use only this separate recovery record and must never recreate, retain, or depend on the account-deletion operation or account/authentication identifiers. The exact non-identifying correlation and cleanup mechanism requires a separate explicit decision and approval before implementation.
+- Unknown, expired, or revoked tokens return `401 invalid_session`. Android treats this as invalid authentication, not proof of account deletion, and clears the local session and pending offline user operations for that authentication context.
+- Retain minimal non-identifying operational logs for 30 days.
 - Run Android and backend locally for development, use SQLite and mocked Steam responses by default, and keep local secrets in an ignored environment file. Do not provision cloud services for the MVP.
 - Add timeouts, at most one transient retry with backoff per Steam call, caching, and rate limits.
 - Enforce per-user authorization on all user-specific endpoints.
 - Do not log secrets or unnecessary personal data.
+- No external queue, new infrastructure, or additional dependency is authorized.
 
 ## 10. Risks and open questions
 
@@ -265,7 +355,7 @@ The initial catalog contract returns only the four pilot entries in documented o
 | Steam data handling creates privacy obligations | Minimize stored data, stop processing on account deletion, delete user-specific state immediately and remaining Steam-derived data within 30 days, and publish storage/retention details |
 
 ## 11. MVP acceptance criteria
-1. User connects a public Steam account without sharing password with the app. This acceptance criterion is conditional on the explicit decision regarding mandatory Steam sign-in and guest access, as recorded in §14.6.
+1. Authentication is required before first launch access to any application functionality; no guest mode is supported. Phase 1 uses mocked authentication only. Real Steam/OpenID integration requires separate explicit approval.
 2. App displays accessible Steam library.
 3. Supported game displays achievement definitions and user unlock state when available.
 4. Completion totals are correct when complete supported-game schema and player state are available; otherwise progress is explicitly unknown.
@@ -276,12 +366,12 @@ The initial catalog contract returns only the four pilot entries in documented o
 9. Backend secrets are absent from Android app and repository.
 10. Automated tests cover mapping, sync, and authorization.
 11. The complete accessible Library is distinct from the Tracking List; any owned game may be tracked. Unsupported games display `Not yet supported`, cannot synchronize achievements or access achievement guides, and achievement sync dispatches only for tracked supported pilot games.
-12. `DELETE /api/v1/account` immediately disables access, revokes all sessions, cancels all sync, and deletes `manual_achievement_state`, `guide_step_progress`, detailed operation history, idempotency records, and server-side pending guide-progress operations before responding; a `202` may cover remaining Steam-derived cleanup, completed within 30 days. Delayed offline guide-progress operations are rejected after revocation.
+12. `DELETE /api/v1/account` atomically disables access, revokes all active sessions, and creates the unique pending deletion operation. A confirmed initial transaction failure returns `503 deletion_not_started` with no partial changes or cleanup; an indeterminate initial commit returns `503 deletion_status_unknown`; mandatory cleanup failure after durable start returns `503 deletion_incomplete`; an indeterminate final deletion commit returns `503 deletion_finalization_unknown`. Each contract has its specified response body and distinct semantics. `active` with no operation is normal and a new request may start; `deleting` with an operation resumes recovery; `deleting` without an operation is inconsistent and requires Decision 25's fail-closed handling, existing generic server-error behavior, and explicit reconciliation, with no reactivation, operation recreation, cleanup, or success response; absent account and operation means completed. An indeterminate persisted state uses the uncertainty contract for that transaction phase. Android handles this inconsistent-state response generically and must not treat the account as deleted, terminate the session, automatically retry, or initiate another deletion request. No fifth deletion-specific error contract is introduced. Keep the account disabled and reject account-scoped operations. Apply Equal Jitter from the first retry (30-second initial interval; actual first delay 15–30 seconds), startup scan, 30-second polling, five-minute leases renewed every minute, and idempotent recovery across restarts. Use the approved Warning/Page thresholds and privacy-safe structured logs, metrics, and heartbeat. Remove all user-owned rows and the pending operation atomically after mandatory cleanup; never retain a deleted account state, tombstone, or identifying authentication record. A `202 Accepted` response with `status: "deletion_pending"` and `deletion_due_by` is permitted only after mandatory deletion is complete and no account or identifying authentication records remain. Only residual Steam-derived cleanup may remain. Track it through a separate recovery record, distinct from the account-deletion operation, containing no account/authentication identifiers and limited exclusively to completing that residual cleanup. Retry at backend startup and hourly while running, and complete all residual cleanup within 30 days. Retries must use only this separate record and must never recreate, retain, or depend on the account-deletion operation or account/authentication identifiers. The exact non-identifying correlation and cleanup mechanism requires separate explicit approval before implementation. Unknown, expired, or revoked tokens return `401 invalid_session`; Android clears local session and pending offline operations without inferring account deletion. No external queue, service, or dependency is authorized.
 13. Achievement reads expose `steam_achievement_state` and `manual_achievement_state` separately; both remain independent from `guide_step_progress`. Unavailable/incomplete Steam data remains unknown. Steam synchronization never overwrites `manual_achievement_state` or `guide_step_progress`.
 14. App-open sync refreshes/persists the accessible Library then tracked supported pilot games; Tracking-add and manual refresh request exactly one supported tracked game. Unsupported/untracked games are not sent to Steam achievement calls. The client fetches the returned Library snapshot ID through a GET that makes no provider request.
 15. Per-user locking permits at most one active sync. Global sync outcomes are `completed`, `partially_completed`, or `failed`; individual Library/game items are `success`, `failed`, `timed_out`, or `not_processed`. Repeating an idempotency key and payload replays the same run/result; key reuse with a different payload and conflicting in-flight requests return documented conflicts without starting duplicate work.
 16. An authenticated guide detail response returns its content and canonical per-step progress for the selected version; a new device can reconstruct progress from that response without operation history.
-17. `guide_step_progress` operations use per-user IDs bound to the complete request identity, server-receipt LWW with a monotonic sequence tie-breaker, and canonical responses. Detailed history expires after 90 days; a separate minimal idempotency record is retained for the account lifetime. Same-payload retries return the original result even after history expiry; ID reuse with a different request returns `409 Conflict`. Account deletion immediately removes `manual_achievement_state`, `guide_step_progress`, history, idempotency records, and pending guide-progress operations, and delayed offline operations are rejected. Steam-derived data, including `steam_achievement_state`, follows the existing deletion process and is deleted within 30 days.
+17. `guide_step_progress` operations use per-user IDs bound to the complete request identity, server-receipt LWW with a monotonic sequence tie-breaker, and canonical responses. Detailed history expires after 90 days; a separate minimal idempotency record is retained for the account lifetime. Same-payload retries return the original result even after history expiry; ID reuse with a different request returns `409 Conflict`. Account deletion immediately removes `manual_achievement_state`, `steam_achievement_state`, `guide_step_progress`, history, idempotency records, and pending guide-progress operations. These user-specific records must not remain pending for the residual cleanup period. Only residual Steam-derived data outside the mandatory user-data deletion may remain for up to 30 days, governed by ADR-005 and ADR-007 and tracked through the separate residual-cleanup recovery record.
 
 Phase 1 may begin with mocked Steam/OpenID responses only. Live Steam API/OpenID validation and guide-source rights review are gates before real external integration; API keys, external accounts, and live requests each require explicit human approval.
 
@@ -312,13 +402,13 @@ This section records the product-owner-stated direction supplied for this consol
 - **Proposal or future possibility:** ideas explicitly described as possible, future, or undecided. Discussion is not approval.
 - **Unresolved:** a decision that needs clarification or explicit approval before it can guide implementation.
 
-ADR-004 through ADR-007 have since been revised, with traceability to superseded decisions where applicable. ADR-001 through ADR-003 and ADR-008 remain unchanged. The updated sync policy does not authorize API-key creation, external-account connection, live Steam/OpenID requests, new production dependencies, external services, or guide-source collection.
+ADR-003 through ADR-007 have since been revised, with traceability to superseded decisions where applicable. ADR-001, ADR-002, and ADR-008 remain unchanged. These revisions do not authorize API-key creation, external-account connection, live Steam/OpenID requests, new production dependencies, external services, or guide-source collection.
 
 ### 14.2 Owner-stated product requirements
 
 #### Account, library, and tracking
 
-- The intended first-use flow is welcome, mandatory Steam sign-in (no guest mode), import of the complete Steam library, selection of games to track, and dashboard. Use Steam authentication; never ask for or store Steam passwords. Mandatory sign-in is an owner-stated product direction, but is not yet an approved change to the current MVP gate; see §14.6.
+- The approved first-use flow is welcome, mandatory authentication (no guest mode), import of the complete accessible Steam library, selection of games to track, and dashboard. No application functionality is available before authentication. Phase 1 uses a mock identity only; do not make a live Steam/OpenID request without separate explicit approval. Never ask for or store Steam passwords.
 - Use backend-validated Steam OpenID. OpenID authenticates identity but does not grant access to private Steam data.
 - Treat the **Library** (the complete accessible set of games Steam reports as owned) and **Tracking List** (games the player intends to complete) as separate concepts. Any owned game may be tracked, including unsupported games. Unsupported entries display `Not yet supported` and cannot synchronize achievements or access achievement guides. Users should add/remove tracked games at any time and manually reorder them. Automatic sorting by criteria such as progress, recent activity, or completion percentage is desired. A 100%-complete game remains tracked until the user removes it. A game with no Steam achievements may still be tracked but must not show an achievement completion percentage or achievement-specific statistics. General progression guides for non-pilot games are a future, unapproved idea; unsupported games have no guide access in the MVP.
 - Initially focus on the user's own library. Discovery and recommendations are future possibilities, not MVP commitments.
@@ -350,13 +440,13 @@ ADR-004 through ADR-007 have since been revised, with traceability to superseded
 
 #### Offline use, storage, and local retention
 
-- Offline use is an important desired experience: cache tracked-game achievement data, fetch guides on first open rather than pre-downloading all guides, keep opened guides available offline, and explain when an unopened guide needs Internet. Allow offline `guide_step_progress` updates, preserve pending changes in a local outbox until acknowledged, and deliver them when connectivity returns. Steam sync and new guide generation require Internet. On account deletion, clear the initiating device's outbox; other offline devices must clear it when they next observe revocation or receive `401 account_deleted`.
+- Offline use is an important desired experience: cache tracked-game achievement data, fetch guides on first open rather than pre-downloading all guides, keep opened guides available offline, and explain when an unopened guide needs Internet. Allow offline `guide_step_progress` updates, preserve pending changes in a local outbox until acknowledged, and deliver them when connectivity returns. Steam sync and new guide generation require Internet. On account deletion, clear the initiating device's outbox; other offline devices must clear pending operations for that authentication context when they receive terminal `401 invalid_session`. The server does not retain a tombstone to identify a token as belonging to a deleted account.
 - When a game leaves the Tracking List, the proposed initial cache retention period is seven days; re-adding the game during that period should reuse cached data, and expired guide/cache data should be removed. Personal achievement history and relevant profile statistics should remain. This is separate from account deletion, which remains governed by ADR-006/007.
 - Users should see total storage, usage by category and game, clear all or per-game cache, and confirm what will be removed. A configurable storage limit is requested. Cache clearing must not remove `manual_achievement_state`, `guide_step_progress`, or personal history. Retention boundaries, pending-write conflict handling, and how this interacts with account deletion remain unresolved.
 
 #### Cross-device progress, ratings, and achievement celebrations
 
-- The approved source of truth for `guide_step_progress` is the server. Offline operations are retained locally until acknowledged and delivered independently from Steam synchronization. Operation IDs are unique per user and bound to guide, version, step, and completion value. Server receipt timestamps determine Last Write Wins; a monotonic server sequence breaks equal-timestamp ties. Authenticated guide reads return guide content and canonical per-step progress. Detailed operation history is retained 90 days while active; minimal idempotency records remain for the account lifetime and preserve exact replay results after history expiry. Account deletion removes `manual_achievement_state`, `guide_step_progress`, and both operation-record classes. This applies only to guide-step progress operations, never `steam_achievement_state`.
+- The approved source of truth for `guide_step_progress` is the server. Offline operations are retained locally until acknowledged and delivered independently from Steam synchronization. Operation IDs are unique per user and bound to guide, version, step, and completion value. Server receipt timestamps determine Last Write Wins; a monotonic server sequence breaks equal-timestamp ties. Authenticated guide reads return guide content and canonical per-step progress. Detailed operation history is retained 90 days while active; minimal idempotency records remain for the account lifetime and preserve exact replay results after history expiry. Account deletion removes `manual_achievement_state`, `guide_step_progress`, and both operation-record classes. A terminal `401 invalid_session` clears the Android session and pending offline user operations for that authentication context. This applies only to guide-step progress operations, never `steam_achievement_state`.
 - Achievement rarity is based on Steam's global unlock percentage. Overall game-completion difficulty is requested as a hybrid 1–10 model: an AI estimate and community ratings contribute to the final rating and must be clearly distinguished. Users may submit one active rating per game and update it; optionally they rate skill, time, RNG, missables, multiplayer, and complexity. Anyone may rate, but a rating by a user with every achievement unlocked (confirmed by Steam) carries more weight. Do not present community ratings as representative until sufficient data exists. The rating threshold, aggregation formula, AI provenance, and data availability remain open.
 - When a sync first detects newly unlocked achievements, show an in-app notification and a small celebration on the game page. Celebrate rare unlocks individually, group common unlocks, and do not repeat celebrations on later syncs. No push notification is requested for the MVP; the rarity threshold and presentation details remain unresolved.
 
@@ -381,11 +471,11 @@ ADR-004 through ADR-007 have since been revised, with traceability to superseded
 
 | Classification | Scope |
 |---|---|
-| **Approved MVP baseline** | Android and Steam only; complete accessible Library; achievement/achievement-guide support limited to the four pilots; any owned Library game may be tracked; unsupported games display `Not yet supported` and cannot sync achievements or access achievement guides; mocked provider/OpenID behavior during Phase 1; curated, English, structured guides with traceable sources and separate factual/rights review; independent `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress`; app-open, supported Tracking-add, and per-game sync for tracked supported games only; no periodic/scheduled background Steam sync; 30-second budget, bounded retries, cooldown, locking and idempotency; server-authoritative guide_step_progress with receipt-time LWW, sequence tie-breaker, cross-device reads, 90-day detailed operation history, account-lifetime minimal idempotency records, and account-deletion cleanup. Offline operation delivery must remain independent from Steam synchronization; its implementation mechanism and dependencies require explicit approval. |
-| **Owner-stated direction still requiring scope reconciliation** | Mandatory sign-in/no guest mode as an app-access gate; expanded guide-generation/publication workflow; general progression guides; richer Game Mode and profile statistics; AI/community global difficulty; profile XP/levels and monetization; configurable storage management; detailed community moderation and source monitoring. |
+| **Approved MVP baseline** | Android and Steam only; mandatory authentication from first launch with no guest mode; no application functionality before an authenticated session; Phase 1 mocked authentication only; complete accessible Library; achievement/achievement-guide support limited to the four pilots; any owned Library game may be tracked; unsupported games display `Not yet supported` and cannot sync achievements or access achievement guides; mocked provider/OpenID behavior during Phase 1; curated, English, structured guides with traceable sources and separate factual/rights review; independent `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress`; app-open, supported Tracking-add, and per-game sync for tracked supported games only; no periodic/scheduled background Steam sync; 30-second budget, bounded retries, cooldown, locking and idempotency; server-authoritative guide_step_progress with receipt-time LWW, sequence tie-breaker, cross-device reads, 90-day detailed operation history, account-lifetime minimal idempotency records, and account-deletion cleanup. Offline operation delivery must remain independent from Steam synchronization; its implementation mechanism and dependencies require explicit approval. |
+| **Owner-stated direction still requiring scope reconciliation** | Expanded guide-generation/publication workflow; general progression guides; richer Game Mode and profile statistics; AI/community global difficulty; profile XP/levels and monetization; configurable storage management; detailed community moderation and source monitoring. |
 | **Future phases / candidates** | AI-assisted on-demand/global guide generation and source monitoring; general progression guides; richer Game Mode and profile statistics; global XP/levels and cosmetic rewards; configurable storage management; detailed community moderation and difficulty aggregation; earned/optional paid cosmetics and voluntary project support. Sequence only after scope, technical, rights, privacy, and cost decisions. |
 | **Explicitly deferred / excluded for MVP** | Push notifications; public profiles, friends, and social features; per-game levels; advanced achievement filters; global game-platinum difficulty beyond the proposed community/AI rating system; DLC-specific progress split/tab; advertising; unsupported or speculative guide instructions; unrestricted source scraping or reuse without permission. |
-| **Unresolved decisions** | Whether mandatory sign-in and other product additions are in MVP; AI guide publication/source-rights/cost gates; rating formulas and minimum sample size; guide-review state mapping; measured capacity, alert thresholds, and ingress controls for account-lifetime idempotency records; storage cap and untracking cache retention; rarity thresholds for celebrations; exact XP/cosmetics economy; and generation-completion notification behavior. |
+| **Unresolved decisions** | AI guide publication/source-rights/cost gates; rating formulas and minimum sample size; guide-review state mapping; measured capacity, alert thresholds, and ingress controls for account-lifetime idempotency records; storage cap and untracking cache retention; rarity thresholds for celebrations; exact XP/cosmetics economy; and generation-completion notification behavior. |
 
 This is the decision register: the discovery direction is recorded as confirmed product intent, the accepted project/ADR baseline remains the current approved MVP, and future, deferred, and unresolved items are identified separately. Confirmed product intent does not itself revise an accepted ADR or approve implementation scope.
 
@@ -395,7 +485,7 @@ The approved achievement completion denominator includes all known base-game and
 
 | New direction | Existing decision or evidence | Required handling |
 |---|---|---|
-| Steam sign-in is mandatory before first launch access. | ADR-003 specifies the secure OpenID/session flow, but the current product journey says “Connect Steam” and the current implementation has no sign-in. Mandatory access is not established by the ADR. | Record as owner-stated direction; confirm whether it is an approved MVP gate and how private/unavailable library data is handled before implementation. |
+| Steam sign-in is mandatory before first launch access. | The product owner has approved mandatory authentication with no guest mode. The Android application does not yet implement the sign-in flow or mandatory first-launch authentication gate. Backend mock authentication and its required persistence were implemented in M2. Real Steam/OpenID authentication and live integration remain unauthorized and require separate explicit approval. |
 | Import the complete accessible Library; sync achievements only for tracked supported pilots; no periodic/background Steam sync. | Revised ADR-004/005/007 and `AGENTS.md` define this policy and supersede the previous periodic model. | Implement against the revised ADRs. Offline guide-progress delivery is independent and never authorizes or triggers Steam calls. |
 | Automatically enqueue and globally publish AI-generated guides when opened, optionally prebuilding popular games. | Current spec and roadmap make manual curation the default and defer AI drafting; guides require factual review, claim evidence, and separate rights clearance. ADR-006 requires traceable sources and independent rights/factual status. | Keep AI generation future/proposed. Resolve human review/publication gates, rights, operational cost, and queue scope before altering the guide workflow. |
 | Add gradients/glow to Dark Neon. | Accepted ADR-008 explicitly defers gradients and glow effects. | Keep them deferred unless the accepted design decision is explicitly revised. |
@@ -409,19 +499,40 @@ The approved achievement completion denominator includes all known base-game and
 
 ### 14.5 Current implementation snapshot
 
-The repository is an active development project with a fixture-backed application foundation, not the complete product described above. Implemented foundations include:
+M1 local HTTPS and M2 backend authentication are complete. On 2026-12-18 the product owner manually merged [PR #5](https://github.com/Dokas10/PlatinumTracker/pull/5) into `master` at `41b3310`. The [Phase 1A record](docs/phase1a-technical-readiness-proposal.md) indexes Decisions 31–48 and the hosted test evidence. The required `Backend tests and coverage` check passed all 220 tests and three independent coverage thresholds. Copilot review remains unconfirmed.
+
+The repository is an active development project with a fixture-backed application foundation and partially implemented Phase 1A backend capabilities. It is not the complete product described above.
+
+Implemented foundations include:
 
 - Native Android application foundation using Kotlin and Jetpack Compose, integrated with the backend.
 - FastAPI backend foundation with SQLite persistence and migrations.
 - Fixture-backed game and achievement catalogs for Portal 2 (620), Stardew Valley (413150), Hades (1145360), and Terraria (105600).
-- Android `MainActivity` and `HomeScreen` show backend health, the public fixture game catalog, and synthetic achievement definitions. The achievement UI labels definitions as synthetic and does not display player progress. Backend `main.py` mounts health, public game-catalog, and fixture achievement-catalog routes; `MockSteamProvider` returns synthetic schema/player-state fixtures, not live Steam data. Production functionality that remains unimplemented includes Steam authentication and live integration, Library import and synchronization, achievement synchronization, persistent `manual_achievement_state`, cross-device `guide_step_progress` persistence and offline delivery, curated guides, AI guide generation, community reports, profiles/XP, and monetization.
-- The project has accepted designs/contracts for some future implementation (notably authentication, sync, API, privacy, provenance, and visual foundation). A documented design or fixture is not evidence that the feature is implemented or that external access is approved.
-Implementation evidence inspected includes `android/app/src/main/java/com/platinumtracker/app/MainActivity.kt`, `home/ui/HomeScreen.kt`, catalog repositories and ViewModels, `backend/app/main.py`, `backend/app/api/games.py`, `backend/app/api/achievement_catalog.py`, `backend/app/catalog.py`, and `backend/app/integrations/steam/mock_provider.py`.
+- Approved local HTTPS development configuration, including Uvicorn native TLS, developer-specific certificates, and debug-only Android certificate trust.
+- Backend mock authentication and its required persistence (M2), including login attempts, single-use authentication handoffs, PKCE validation, session creation, session validation, and logout. This implementation uses a fixed fixture identity and does not perform real Steam/OpenID authentication or external-account communication.
+- Android `MainActivity` and `HomeScreen` show backend health, the public fixture game catalog, and synthetic achievement definitions. The achievement UI labels definitions as synthetic and does not display player progress.
+- Backend `main.py` mounts health, public game-catalog, fixture achievement-catalog, and mock authentication routes. `MockSteamProvider` returns synthetic schema/player-state fixtures, not live Steam data.
+
+The following product capabilities remain unimplemented:
+
+- M3 account deletion, including durable pending operations, recovery, monitoring and the deletion endpoint. The accepted contracts describe future behavior. M2 only cleans up authentication attempts and handoffs.
+
+- Android authentication flow, including the approved mandatory first-launch authentication gate and integration with the backend mock authentication endpoints.
+- Real Steam/OpenID authentication and live Steam integration, which remain unauthorized and require separate explicit approval.
+- Library import and synchronization, including persistence of the user's Steam Library snapshot.
+- Achievement synchronization and persistent `manual_achievement_state`.
+- Cross-device `guide_step_progress` persistence and offline delivery.
+- Curated guides, AI guide generation, and community reports.
+- Profiles, XP, and monetization.
+
+The project has accepted designs and API contracts for some future capabilities, notably authentication, synchronization, API behavior, privacy, provenance, and visual foundations. A documented design, API contract, or fixture is not evidence that a feature is implemented or that external access is approved.
+
+Implementation evidence inspected includes `android/app/src/main/java/com/platinumtracker/app/MainActivity.kt`, `home/ui/HomeScreen.kt`, catalog repositories and ViewModels, `backend/app/main.py`, `backend/app/api/games.py`, `backend/app/api/achievement_catalog.py`, `backend/app/catalog.py`, `backend/app/integrations/steam/mock_provider.py`, `backend/app/api/auth.py`, `backend/app/services/auth.py`, `backend/app/persistence/auth_repository.py`, `backend/app/persistence/migrations/0002_auth_persistence.sql`, `backend/tests/test_auth_api.py`, and `backend/tests/test_database.py`.
 
 ### 14.6 Unresolved product and policy questions
 
-1. Is mandatory Steam sign-in/no guest mode an approved MVP requirement? Does it block all app access, and what should first launch show when library details are private or unavailable?
-2. Which remaining owner-stated additions are MVP versus later phases—especially mandatory sign-in, AI guide generation, general progression guides, Game Mode, profile/XP, ratings, and community moderation?
+1. What should first launch show when library details are private or unavailable?
+2. Which remaining owner-stated additions are MVP versus later phases—especially AI guide generation, general progression guides, Game Mode, profile/XP, ratings, and community moderation?
 3. If guide generation is explored, what human review is required before publication, what sources/access methods are permitted, what cost/latency is acceptable, and what controls govern retries and regeneration?
 4. What notification experience, if any, should report guide-generation completion? Push is not approved.
 5. Who reviews community suggestions/reports, what evidence and thresholds move one step into review, and how are duplicate, abusive, or contradictory reports handled without a reputation system?

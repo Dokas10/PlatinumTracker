@@ -18,7 +18,7 @@ The request for a supported tracking-add sync is subject to the per-user cooldow
 
 An accepted app-open run refreshes and persists a Library snapshot. Each successful refresh receives a new `snapshot_id`, including when the contents are unchanged. The sync response returns the latest successful `snapshot_id`; the Android client uses it to fetch the persisted snapshot from `GET /api/v1/library`. That GET never calls Steam. If refresh fails, preserve the prior snapshot and its ID and expose its stale timestamp/state.
 
-Before each achievement provider dispatch, verify that the game remains tracked and is in the supported pilot set. If a game is removed from Tracking during a run, do not start further calls for it. An already-issued call may finish and its observed result may be stored with its observation time. Account deletion prevents subsequent provider calls; unfinished work is reported as `not_processed`.
+Before each achievement provider dispatch, verify that the game remains tracked and is in the supported pilot set. If a game is removed from Tracking during a run, do not start further calls for it. An already-issued call may finish and its observed result may be stored with its observation time, provided account deletion has not begun. Once account deletion begins, do not start further provider calls or persist or process any results from in-flight calls. Unfinished work is reported as `not_processed`. Account deletion takes precedence over all synchronization work.
 
 ## Time, rate, and concurrency safeguards
 
