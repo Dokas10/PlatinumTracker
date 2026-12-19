@@ -2,23 +2,27 @@
 
 **Status:** Accepted, revised 2026-12-15. This revision supersedes the earlier periodic-sync policy and aligns with the approved run/item outcome contract; see Decision history.
 
+**M4.1.2 amendment — T02 (approved).** This replaces the broader app-open selection and unsupported membership policy. Reactivation requests a targeted refresh subject to the same bounds as addition. Its wire representation is open. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
+
 ## Decision
 
 Steam synchronization is user-triggered. Periodic, scheduled, or other background Steam synchronization is not permitted; no background-sync consent setting or Steam WorkManager job exists.
 
-The backend refreshes and persists the complete accessible Steam Library separately from achievement synchronization. Full achievement and achievement-guide support is initially limited to Portal 2 (620), Stardew Valley (413150), Hades (1145360), and Terraria (105600). Other accessible owned games remain visible with the user-facing label **Not yet supported**. Any owned Library game may be added to Tracking, but unsupported games cannot synchronize achievements or access achievement guides. Support is determined by the supported-catalog registry, not Library visibility.
+The backend refreshes and persists the complete accessible Steam Library separately from achievement synchronization. Full achievement and achievement-guide support is initially limited to Portal 2 (620), Stardew Valley (413150), Hades (1145360), and Terraria (105600). Other accessible owned games remain visible with the user-facing label **Not yet supported**. Only supported owned games may be tracked. Unsupported games have no achievement sync or guides. Support is determined by the supported-catalog registry, not Library visibility.
 
 Supported Steam triggers are:
 
-1. **App open:** refresh the accessible Library, then synchronize achievements only for tracked supported games.
-2. **Tracking addition:** after tracking membership is persisted, request achievement synchronization for that one game only when supported. Adding an unsupported game persists Tracking membership but starts no Steam request or sync run.
+1. **App open:** refresh the accessible Library, then synchronize achievements only for active supported games.
+2. **Tracking addition or reactivation:** after persistence request a refresh for that one supported game. Unsupported games cannot be added.
 3. **Per-game refresh:** synchronize only the selected game, which must be owned, tracked, and supported; do not refresh the Library or fan out.
 
-The request for a supported tracking-add sync is subject to the per-user cooldown. If rejected by cooldown, keep the Tracking List change; report `sync_cooldown`. A later eligible app-open sweep or explicit refresh is the only retry mechanism. This is not a background job or deferred server queue.
+Manual refresh is allowed in every tracked state without changing state or consuming a slot.
+
+The request for a supported addition or reactivation sync is subject to the per-user cooldown. If rejected by cooldown, keep the Tracking List change; report `sync_cooldown`. A later eligible app-open sweep or explicit refresh is the only retry mechanism. This is not a background job or deferred server queue.
 
 An accepted app-open run refreshes and persists a Library snapshot. Each successful refresh receives a new `snapshot_id`, including when the contents are unchanged. The sync response returns the latest successful `snapshot_id`; the Android client uses it to fetch the persisted snapshot from `GET /api/v1/library`. That GET never calls Steam. If refresh fails, preserve the prior snapshot and its ID and expose its stale timestamp/state.
 
-Before each achievement provider dispatch, verify that the game remains tracked and is in the supported pilot set. If a game is removed from Tracking during a run, do not start further calls for it. An already-issued call may finish and its observed result may be stored with its observation time, provided account deletion has not begun. Once account deletion begins, do not start further provider calls or persist or process any results from in-flight calls. Unfinished work is reported as `not_processed`. Account deletion takes precedence over all synchronization work.
+Before every new achievement call, including retries, recheck account, ownership, support, membership and trigger eligibility. Apply the active-state requirement to app-open selection and check that targeted additions or reactivations are still eligible. Manual requests remain eligible while paused or archived. Removal prevents new calls. Continue other games. Never recreate or reactivate membership. After pause, archive or removal an already-issued call may finish and its observed result may be stored with its observation time, provided account deletion has not begun. Once account deletion begins, do not start further provider calls or persist or process any results from in-flight calls. Unfinished work is reported as `not_processed`. Account deletion takes precedence over all synchronization work.
 
 ## Time, rate, and concurrency safeguards
 
@@ -26,12 +30,12 @@ Before each achievement provider dispatch, verify that the game remains tracked 
 - Each Steam call has a 5-second timeout and at most one retry for a transient failure. Start a retry only if it can fit within the remaining overall budget.
 - Allow one active sync run per user, enforced by a database-backed lock. Coalesce identical in-flight work where possible; do not launch duplicate provider calls.
 - Every request carries an `Idempotency-Key` UUID. Repeating the same key and payload returns the same run/result; reusing the key with a different payload returns `409 idempotency_conflict`. Concurrent identical payloads with different keys return `202` with the active run/status URL; a conflicting payload returns `409 sync_in_progress`.
-- Retain the 15-minute per-user cooldown from each accepted run. App-open and tracking-add requests observe it. One explicit per-game refresh may bypass the cooldown per user per window; accepting the bypass starts a new cooldown window. Further bypasses are rejected with the next eligible time. A cooldown rejection starts no provider work and returns `429 sync_cooldown` with `retry_at`.
+- Retain the 15-minute per-user cooldown from each accepted run. App-open and addition/reactivation requests observe it. One explicit per-game refresh may bypass the cooldown per user per window; accepting the bypass starts a new cooldown window. Further bypasses are rejected with the next eligible time. A cooldown rejection starts no provider work and returns `429 sync_cooldown` with `retry_at`.
 - Apply backend Steam rate limits in addition to the product cooldown. Preserve completed results on failure; do not hide errors or convert them into a successful-looking empty result.
 
 ## Large Tracking Lists and outcomes
 
-At the start of an app-open run, snapshot the user's tracked games and select only supported pilot entries. Dispatch oldest `last_attempted_at` first (never-attempted first), using Tracking List order as a stable tie-breaker. This scheduling order is internal and does not change the user's displayed order. Persist attempt times so successive app-open runs make progress without a separate queue.
+At the start of an app-open run, snapshot the user's tracked games and select only active supported pilot entries. Dispatch oldest `last_attempted_at` first (never-attempted first), using Tracking List order as a stable tie-breaker. This scheduling order is internal and does not change the user's displayed order. Persist attempt times so successive app-open runs make progress without a separate queue.
 
 `running` is a transient status. Final run statuses are:
 
@@ -47,7 +51,7 @@ Stop dispatching at the 30-second deadline and retain completed results. The onl
 
 ## Consequences
 
-- Preserve stale `steam_achievement_state` observations and their successful synchronization timestamps. Steam synchronization never overwrites `manual_achievement_state` or `guide_step_progress`. The app remains usable offline or when Steam is unavailable and identifies stale information.
+- Preserve stale `steam_achievement_state` observations and their successful synchronization timestamps. Steam synchronization never overwrites `manual_achievement_state` or `guide_step_progress`. The app remains usable offline within T06 session limits or when Steam is unavailable and identifies stale information.
 - Cache shared achievement schemas separately from per-user Steam observations.
 - Offline `guide_step_progress` delivery is independent and must never trigger Steam calls.
 - Keep synchronization synchronous in the existing API process; this ADR does not add a queue service.

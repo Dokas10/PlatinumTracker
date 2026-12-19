@@ -5,6 +5,16 @@
 ## Guiding approach
 Deliver a thin vertical slice before expanding. Start with mocked provider responses; validate Steam access, OpenID behavior, and guide rights before any real external integration. Guide quality and rights clearance are product-critical.
 
+## M4.1.2 — Delivery dependencies
+
+[Product decisions T01–T09](PRODUCT_VISION.md#6-approved-technical-decisions) are approved requirements. Implementation still needs authorization. M1 local HTTPS, M2 backend mock authentication and M3 backend deletion are merged. The remaining phases below describe planned work, including Android integration.
+
+1. Complete mocked Android sign-in and the static T03 disclosure. Specify T06 session security and T07 account isolation before persisting private data. Prototype T09 themes in parallel with navigation design.
+2. Build the accessible Library and T01 lifecycle before app-open selection. Specify transitions, capacity conflicts and reactivation mapping. Define T04 milestone identity and evidence before enabling archive validation. Test that an active or paused journey can be archived with a historical Steam-verified completion even after new achievements reduce current progress. Without one, allow pausing an active journey or removing either, but reject archiving. New achievements must never reactivate an archive.
+3. Integrate T02 with snapshots and T04. Verify concurrent activation, new DLC, state changes during dispatch and deletion precedence.
+4. Establish T08 editorial metadata, reporting design and spoiler-safe screens before caching guides. Integrate T05 versioned cache and T06 foreground delivery after specifying the queue and measuring storage.
+5. Validate Home fallback, recommendations, celebrations, offline recovery, privacy and accessibility before alpha review.
+
 ## Phase 0 — Discovery and technical validation
 **Goal:** resolve documentation and contract decisions; prepare gated provider validation.
 - Review `PROJECT_SPEC.md` with Product, Architecture, Backend, Android, Research, and QA specialists.
@@ -17,7 +27,7 @@ Deliver a thin vertical slice before expanding. Start with mocked provider respo
 
 ## Phase 1 — Mocked vertical slice
 
-**Progress after M2.** M1 local HTTPS and M2 backend authentication are complete. [Decisions 31–48 and validation results](docs/phase1a-technical-readiness-proposal.md) cover authentication hardening and the required backend CI check. Android still needs the mock sign-in flow, callback handling, encrypted session storage and mandatory first-launch gate. M3 backend deletion is implemented and validated locally, awaiting integration into `master`. Live provider work requires separate approval. The phase exit remains open.
+**Progress after M3.** M1 local HTTPS and M2 backend authentication are complete. [Decisions 31–48 and validation results](docs/phase1a-technical-readiness-proposal.md) cover authentication hardening and the required backend CI check. Android still needs the mock sign-in flow, callback handling, encrypted session storage and mandatory first-launch gate. M3 backend deletion merged into `master` in [PR #8](https://github.com/Dokas10/PlatinumTracker/pull/8) at `4834954`. Live provider work requires separate approval. The phase exit remains open.
 **Goal:** build and verify the backend/mobile flow against fixtures without contacting Steam or other guide sources.
 - Extend the existing FastAPI foundation and configuration.
 - Implement OpenID flow mechanics using mocked callback/assertion fixtures and local callback validation only.
@@ -25,7 +35,7 @@ Deliver a thin vertical slice before expanding. Start with mocked provider respo
 - Enforce the reference-based callback: the custom-scheme URL contains only a non-authorizing `attempt_id` or is bare; Android submits `attempt_id` and the PKCE verifier over verified HTTPS, and the backend validates the attempt and atomically consumes the single-use handoff. No authentication credential appears in a URL; the access token is returned only in the HTTPS response body.
 - Enforce a 10-minute server-side login-attempt validity period; expired attempts cannot be authorized, completed, or exchanged, and the client must start a new attempt. Retain expired attempt records for 24 hours after expiry, then purge them without extending validity. Under Decision 29, retained-expired, unknown, and purged attempts all use the same unchanged HTTP `410 Gone`/`login_attempt_expired` response; do not disclose attempt existence or use `401 invalid_session`. Android starts a new attempt without clearing an existing session. Keep the separate handoff TTL at 2 minutes and authenticated-session TTL at 30 days; periodically remove consumed or expired handoff records.
 - Require HTTPS for authentication session exchange in every environment. The approved local architecture uses each developer's individual CA, a backend certificate with IP SAN `10.0.2.2`, Uvicorn native TLS, Android debug-only CA trust, hostname/IP verification, and no cleartext traffic. Production certificate/hosting work remains separate and unauthorized.
-- Add `DELETE /api/v1/account` with an atomic initial transaction that disables the account, revokes active sessions, and creates the unique pending deletion operation. A confirmed rollback returns `503 deletion_not_started`; an indeterminate initial commit returns `503 deletion_status_unknown` without starting another operation or cleanup; mandatory cleanup failure after durable start returns `503 deletion_incomplete`; an indeterminate final deletion commit returns `503 deletion_finalization_unknown` without success. Reconcile before retry: `active` plus no operation is normal and a new request may start; `deleting` plus an operation resumes recovery; `deleting` without an operation is inconsistent and requires Decision 25's fail-closed handling and explicit reconciliation, with no reactivation, operation recreation, cleanup, or success response; account and operation both absent means completed. Use the existing generic server-error behavior for that known inconsistent state, not a new deletion-specific HTTP status or error code. Android must not infer deletion, terminate the current session, automatically retry, or initiate another deletion request. An unknown persisted state uses the uncertainty contract for that transaction phase. Keep the account disabled, reject account-scoped operations, and retry idempotently across restarts. Delete all account-owned state and the pending operation atomically after mandatory cleanup. Return `202` only for remaining Steam-derived cleanup after mandatory deletion completes; finish that cleanup within 30 days. Never recreate/reactivate a user or retain a `deleted` account state, tombstone, or identifying authentication record after success; use no external queue, infrastructure, or additional dependency.
+- Implemented in M3: `DELETE /api/v1/account` with an atomic initial transaction that disables the account, revokes active sessions, and creates the unique pending deletion operation. A confirmed rollback returns `503 deletion_not_started`; an indeterminate initial commit returns `503 deletion_status_unknown` without starting another operation or cleanup; mandatory cleanup failure after durable start returns `503 deletion_incomplete`; an indeterminate final deletion commit returns `503 deletion_finalization_unknown` without success. Reconcile before retry: `active` plus no operation is normal and a new request may start; `deleting` plus an operation resumes recovery; `deleting` without an operation is inconsistent and requires Decision 25's fail-closed handling and explicit reconciliation, with no reactivation, operation recreation, cleanup, or success response; account and operation both absent means completed. Use the existing generic server-error behavior for that known inconsistent state, not a new deletion-specific HTTP status or error code. Android must not infer deletion, terminate the current session, automatically retry, or initiate another deletion request. An unknown persisted state uses the uncertainty contract for that transaction phase. Keep the account disabled, reject account-scoped operations, and retry idempotently across restarts. Delete all account-owned state and the pending operation atomically after mandatory cleanup. Return `202` only for remaining Steam-derived cleanup after mandatory deletion completes; finish that cleanup within 30 days. Never recreate/reactivate a user or retain a `deleted` account state, tombstone, or identifying authentication record after success; use no external queue, infrastructure, or additional dependency.
 - Implement the provider adapter boundary and typed response mapping against mocked Steam fixtures.
 - Exercise accessible, private, unavailable, partial, timeout, and error fixtures for library/schema/player state.
 - Preserve private/unavailable/error outcomes distinctly from empty data.
@@ -40,7 +50,7 @@ Deliver a thin vertical slice before expanding. Start with mocked provider respo
 
 ### Phase 1A authentication readiness
 
-**Status:** M1 local HTTPS is implemented and merged; M2 mock authentication and core persistence (`0002_auth_persistence.sql`) are complete and merged in [PR #5](https://github.com/Dokas10/PlatinumTracker/pull/5); M3.3–M3.6 implement durable account deletion, recovery and local monitoring. M3.7.1 resolved F01–F04 and M3.7.2 passed independent review. Integration is pending. See [Phase 1A Technical Readiness Proposal](docs/phase1a-technical-readiness-proposal.md). This does not authorize production certificate/hosting decisions, live Steam/OpenID requests, or other work outside the authorized scope.
+**Status:** M1 local HTTPS is implemented and merged; M2 mock authentication and core persistence (`0002_auth_persistence.sql`) are complete and merged in [PR #5](https://github.com/Dokas10/PlatinumTracker/pull/5); M3.3–M3.6 implement durable account deletion, recovery and local monitoring. M3.7.1 resolved F01–F04 and M3.7.2 passed independent review. [PR #8](https://github.com/Dokas10/PlatinumTracker/pull/8) merged at `4834954`. [Post-merge CI](https://github.com/Dokas10/PlatinumTracker/actions/runs/50429039372) passed all 284 tests and three coverage gates. See [Phase 1A Technical Readiness Proposal](docs/phase1a-technical-readiness-proposal.md). This does not authorize production certificate/hosting decisions, live Steam/OpenID requests, or other work outside the authorized scope.
 
 - The Android debug URL is `https://10.0.2.2:8000/`; cleartext is disabled and the debug-only CA trust configuration is in place. Each developer must create a local CA and certificate with IP SAN `10.0.2.2`, install only the public CA in the ignored debug resource, and validate chain and hostname/IP verification. Production certificate/hosting configuration is outside this decision.
 - Decisions 26–29 approve the reference-based callback, 24-hour post-expiry retention, and one uniform `410 Gone`/`login_attempt_expired` contract for retained-expired, unknown, and purged attempts. Verify no existence disclosure, no use of `401 invalid_session`, and Android starts a new attempt without clearing an existing session.
@@ -56,14 +66,14 @@ Before real external integration, obtain explicit human approval to perform the 
 **Goal:** display the Steam library in a native app.
 - Extend the existing Android app structure in the single `:app` module.
 - Implement the Material 3 Dark Neon tokens and light/dark/system theme wrapper in `:app`, following [ADR-008](docs/decisions/ADR-008-android-design-system.md).
-- Persist the theme mode with Preferences DataStore and wire it through the existing MVVM and manual dependency setup.
+- Use per-account Preferences DataStore under T07, without cross-device sync. Include theme, pin, last game, spoiler reveals, onboarding and celebration controls.
 - Add and preview foundational feature-neutral Compose components in both themes; review accessibility contrast before migrating feature screens.
-- Add navigation and networking; preserve manual dependency wiring and add no DI framework.
-- Implement Steam connect browser flow.
+- Wire Home, Library, Tracking and Profile with manual dependency injection. Use T07 Home priorities and test pin retention during pause/archive and clearing on removal.
+- Use the authenticated mock browser flow with static four-game disclosure. Keep optional onboarding separate from access control.
 - Import the complete accessible Steam Library and distinguish it from the Tracking List.
-- Mark non-pilot Library games `Not yet supported` for achievement/achievement-guide features; allow any owned game to be added to Tracking.
+- Show unsupported games as `Not yet supported` in the Library only. Restrict Tracking to supported owned games.
 - Implement app-open Library refresh and persisted snapshot retrieval; `GET /library` reads the latest snapshot without Steam calls. Do not schedule periodic or automatic background Steam sync.
-- Implement Tracking List add/remove/order and library loading/empty/error/privacy/support states.
+- Implement online Tracking changes, display order, T01 state transitions and Library loading/empty/error/privacy states. Enforce five active slots atomically per account. Preserve progress on removal and re-addition.
 - Cache library data in Room.
 - Live Steam/OpenID integration tasks are gated by explicit human approval. Until that approval is granted, implementation and testing must use mocked provider responses only.
 
@@ -73,16 +83,16 @@ Before real external integration, obtain explicit human approval to perform the 
 
 ## Phase 3 — Achievement tracker and synchronization
 **Goal:** show reliable progress and keep it fresh.
-- Implement game details and achievement list.
-- Calculate completion counts/percentage.
+- Open Game Detail on Journey with Achievements and Overview.
+- Calculate current base plus DLC completion separately from T04 verified milestones. Test changed sets with equal counts, unknown dates, repeat sync and account deletion.
 - Keep `steam_achievement_state` distinct from `manual_achievement_state` and `guide_step_progress`.
-- Implement app-open sync for the accessible Library and tracked supported pilot games; sync one supported game on Tracking addition or per-game refresh. Adding an unsupported game starts no Steam request.
+- T02 refreshes the accessible Library and active supported achievements at app open. Request one game on addition/reactivation or manual refresh in any tracked state.
 - Never synchronize achievements for untracked or unsupported games; do not implement periodic/scheduled background Steam sync.
 - Use a 30-second total budget including Library refresh, a 5-second Steam-call timeout, at most one transient retry, global `completed`/`partially_completed`/`failed` outcomes, and per-item `success`/`failed`/`timed_out`/`not_processed` outcomes.
 - Enforce a 15-minute per-user cooldown and one manual per-game bypass per window.
 - Enforce per-user in-flight locking and idempotency-key replay behavior.
-- Rotate large Tracking Lists by oldest attempt first, then Tracking List order; stop at budget and continue only on a later app open or explicit refresh.
-- Stop future per-game calls after untracking; allow an already-issued call to finish and derive the global result from its item outcome.
+- Order eligible active games by oldest attempt first, then Tracking List order; stop at budget and continue only on a later app open or explicit refresh.
+- Check eligibility per dispatch. Allow in-flight persistence after pause, archive or removal without restoring Tracking. Continue other games. Block dispatch and persistence on account deletion.
 - Add separate Library/game item outcomes, persisted snapshot IDs, last successful timestamps, stale indication, and per-game manual refresh.
 - Test duplicate/retried sync, budget exhaustion, unsupported games, track/untrack behavior, and conflict rules.
 - Live Steam/OpenID integration tasks are gated by explicit human approval. Until that approval is granted, implementation and testing must use mocked provider responses only.
@@ -101,11 +111,15 @@ Before real external integration, obtain explicit human approval to perform the 
 - Add missable, playthrough, difficulty, prerequisite, and spoiler metadata.
 - Add source links, attribution, and verification dates.
 
+- Use verified editorial rules and conditional guidance. Hide minor and major spoilers across all surfaces with reversible per-item reveal. Display versions, limitations and a reporting option once specified. AI is limited to internal editorial assistance.
+- Automatically cache tracked content by T05 priority, with account isolation and stale markers. Store offline step changes immediately. Deliver in the foreground on reconnect or online reopen only after session validation. Keep server conflict, operation replay and retention rules. Never trigger Steam.
+- Test restart and account switching. A bare 401 suspends queued work until the original account reauthenticates. Confirmed deletion clears local data and pending operations. Preserve specific deletion failure behavior.
+
 **Exit:** pilot game has reviewed guides; every guide has traceable sources and editorial status; uncertainty is explicit.
 
 ## Phase 5 — Completion experience
 **Goal:** help users plan 100% completion.
-- Add a core remaining-achievement view and simple library filters; defer favourites and dashboard polish beyond MVP.
+- Add remaining-achievement views and Library filters. Validate Home pinning and completion-independent journey states.
 - Add guide availability indicators.
 - Add recommended checklist ordering only where supported by verified guide data.
 - Add preferences and explicit per-game refresh controls; do not add a periodic/background Steam-sync setting.
@@ -123,7 +137,7 @@ Before real external integration, obtain explicit human approval to perform the 
 **Exit:** MVP acceptance criteria met, limitations visible, human approves release candidate.
 
 ## Deferred
-AI-assisted guide drafting with source-grounded citations and mandatory review; other platforms; user-submitted guides/moderation; completion route planner; community features; optional hosted backend.
+T10–T12 remain deferred. Future catalog tiers, custom goals, social features, distinctions without XP, notifications, cosmetics and voluntary support need separate review. Questbound remains a commercial finalist. Platinum Tracker stays the technical name. P34 is unresolved. Other platforms, advanced route planning, automated generation and hosting are outside the current plan.
 
 ## Prioritization
 Prefer correctness and traceability over breadth. A small number of accurate, reviewed guides is better than broad but unreliable coverage.
@@ -140,7 +154,7 @@ The MVP has no separate account or Steam disconnect operation. Logout revokes on
 
 ## Product direction roadmap proposal
 
-**Status:** Proposed from product discovery on 2026-12-14; not approved as a blanket implementation plan. The four-game support boundary, complete accessible Library, any-owned-game Tracking List, user-triggered Steam sync policy, server-authoritative manual guide-progress contract, separate 90-day history/account-lifetime idempotency retention, and deletion policy are approved in revised ADR-004/005/006/007. Other features remain proposals or unresolved scope. This section does not authorize external access.
+**Status:** Proposed from product discovery on 2026-12-14; not approved as a blanket implementation plan. The four-game support boundary, complete accessible Library, supported-only Tracking List, user-triggered Steam sync policy, server-authoritative manual guide-progress contract, separate 90-day history/account-lifetime idempotency retention, and deletion policy are approved in revised ADR-004/005/006/007. T01–T09 supersede conflicting older proposals. The following sequence is advisory. This section does not authorize external access.
 
 ### Decision gate — before expanding the MVP
 
@@ -150,13 +164,13 @@ Resolve remaining MVP-versus-future scope; DLC data completeness; guide publicat
 
 | Priority | Proposed phase | Candidate scope and dependency |
 |---|---|---|
-| 1 | Account, Library, and Tracking List | Implement the approved mandatory authentication gate with no guest mode, then the complete accessible-library import and separate tracking membership/order. Any owned game may be tracked; mark unsupported entries `Not yet supported`. Keep private or unavailable Steam data distinct. Use mocked OpenID/provider behavior until the existing external-access approval gates are satisfied. |
-| 2 | Tracked-game achievements and sync | Implement revised ADR-004/005: tracked supported pilot games only, app-open/track-add/per-game triggers, no periodic background Steam sync, persisted Library snapshots, preserved stale state, bounded 30-second runs, and global/item outcomes. Validate DLC schema coverage before implementing the requested DLC-inclusive denominator and recalculation. |
-| 3 | Shared achievement and progression guides | Extend the existing curated, English guide workflow with expandable/checkable steps, traditional and Game Modes sharing progress, spoiler controls, and separate achievement/general-progression entry points for approved supported games. Unsupported games have no guide access in the MVP. Any non-pilot general-progression guide scope is an unapproved future proposal requiring explicit approval; retain claim evidence, source rights, and review. |
-| 4 | Offline use and cross-device `guide_step_progress` | Implement revised ADR-005's progress read/write contract, server-authoritative receipt-time Last Write Wins with sequence tie-breaker, request-bound operation IDs, canonical responses, 90-day detailed history, and account-lifetime minimal idempotency records that replay the original result after history expiry; then add the Room outbox and guide cache. Delete `manual_achievement_state`, `guide_step_progress`, and both operation-record classes on account deletion; reject and purge delayed client operations after revocation. Measure storage growth and establish capacity-based alerts and ingress controls before deployment without expiring records. Provide per-game/global cache controls and a storage limit; do not mix guide-step progress with achievement state or weaken account-deletion rules. |
+| 1 | Authentication and Tracking | T03 and T06 access controls, T07 preferences, T09 visual foundations, Library and T01 transitions. |
+| 2 | Achievements | T02 trigger and state checks, T04 Steam evidence and history. Validate provider coverage only after approval. |
+| 3 | Guides | T08 curated English steps, verified dependencies, spoiler protection and separate factual and rights reviews. |
+| 4 | Offline use | T05 and T06 cache and outbox. Preserve server-receipt LWW with sequence tie-breaker, canonical progress, version isolation, 90-day history, account-lifetime replay and deletion cleanup. Measure capacity and establish alerts and ingress controls before deployment. |
 | 5 | Guide generation and maintenance | Only after separate approval of source access/rights, cost, review, and publication workflow: add demand-aware, deduplicated generation jobs; use the updated priority (unlocked state, rarity/difficulty, collective demand, arrival); publish only evidence-supported steps, mark incomplete coverage clearly, and never publish an empty or speculative guide. Add selective source monitoring as a review trigger, never an automatic replacement. |
 | 6 | Community validation and ratings | Add per-step validation/report states and review thresholds, suggestion intake, and game difficulty estimates/community ratings only after moderation, evidence, Steam-completion weighting, rating aggregation, sample-size, privacy, and abuse policies are defined. Reputation remains deferred. |
-| 7 | Profile, journey, and rewards | Add the dashboard/profile summaries, one global XP/level curve, progress history, completion presentations, and purely visual earned cosmetics after XP/anti-farming and privacy decisions. Keep detailed statistics in Profile. New-achievement celebrations are in-app and deduplicated; they do not imply push notifications. |
-| 8 | Business model and later possibilities | Revisit optional paid cosmetics and voluntary support only after approval of payment/legal/operational requirements. Public profiles/social, discovery, push notifications, ads, and per-game levels remain deferred or excluded as specified; do not infer approval from this proposal. |
+| 7 | Future recognition | T11 personal distinctions without XP or streaks. Keep essential functionality free. |
+| 8 | Business model and later possibilities | Revisit optional paid cosmetics and voluntary support only after approval of payment/legal/operational requirements. Public profiles/social, discovery, push notifications, ads, and per-game levels remain deferred or excluded as specified under T10–T12; do not infer approval from this proposal. |
 
 Each phase needs explicit acceptance criteria, tests, privacy/source-rights review where relevant, and any required human scope/architecture approval before implementation. This proposal prioritizes the Library/Tracking List and core achievement loop before cost-sensitive generation and community/reward systems; exact release boundaries remain unresolved.

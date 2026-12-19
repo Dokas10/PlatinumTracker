@@ -1,11 +1,25 @@
 # ADR-008: Android Design System
 
 **Status:** Accepted by human approval
-**Date:** 2026-12-14
+**Original date:** 2026-12-14
+
+**M4.1.2 amendment — T07/T09 (approved).** These provisions supersede the previous deferral of all gradients and glow. The existing module and dependency boundaries remain.
+
+Use Home, Library, Tracking and Profile. Open Game Detail on Journey, alongside Achievements and Overview. Store Dark/Light/System, pinned game, last viewed game, revealed spoilers, onboarding completion and celebration reduction or disabling locally per account in Preferences DataStore. No cross-device preference sync in the MVP. Reinstallation may reset preferences.
+
+Home selects the active pin, then the last active game viewed, then the most recently added active game, then a prompt to start a journey. Pausing or archiving temporarily skips the pin. Resuming restores it. Removing the game from Tracking clears the pin.
+
+Evolve Dark Neon and Material 3 toward cinematic Premium Gaming. Use curated global and game tokens with global fallback in Dark/Light/System. Indicative pairs are purple/silver globally, red/gold for Hades, cyan/orange for Portal 2, green/gold for Stardew Valley and purple/green for Terraria.
+
+Adapt primary buttons, progress, selected tabs and subtle backgrounds or surfaces. Keep navigation, typography, component structure and semantic colors consistent. Reuse Compose and Material 3 components. No new Gradle module or external library solely for this system.
+
+Allow subtle gradients, controlled glow, imagery with readable overlays, microanimations and proportionate celebrations. Avoid permanent animated backgrounds, constant particles and costly effects. Respect reduced motion, accessibility, contrast and image rights. Final colors, fonts, layouts and animation details require prototyping and validation.
+
+Local isolation, logout and erasure mechanics remain open. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
 
 ## Decision
 
-Build the Dark Neon design system in the existing Android `:app` module using Kotlin, Jetpack Compose, and Material 3. Preserve MVVM, StateFlow, and the existing manual dependency wiring through `TrackerApplication` and ViewModel factories. Do not add a design-system module or a DI framework. Use foundational, feature-neutral components first; defer feature-specific components and all gradients/glow effects.
+Build the Dark Neon design system in the existing Android `:app` module using Kotlin, Jetpack Compose, and Material 3. Preserve MVVM, StateFlow, and the existing manual dependency wiring through `TrackerApplication` and ViewModel factories. Do not add a design-system module or a DI framework. Use foundational, feature-neutral components first; defer feature-specific components.
 
 Use Preferences DataStore for the theme preference. This explicitly approves adding its AndroidX dependency when implementation begins; it does not authorize other dependency additions.
 
@@ -59,7 +73,7 @@ interface ThemePreferenceRepository {
 
 `Color.kt` defines provisional palette primitives and paired `LightColorScheme` / `DarkColorScheme` mappings. Standard UI uses Material 3 semantic roles. `ExtendedColors.kt` provides product-specific foreground/container pairs for `unlocked`, `success`, `warning`, `error`, `info`, and `unknown`, exposed through a small `LocalPlatinumColors` composition local.
 
-Use semantic names in components: `PlatinumSpacing.xs/sm/md/lg/xl` on a 4 dp-based scale; `PlatinumDimensions` for icon sizes, insets, and control dimensions; `PlatinumShapes` for small/medium/large/pill; and `MaterialTheme.typography` roles for type. Components should not use literal colors, spacing, or shapes. Do not add gradient or glow tokens initially.
+Use semantic names in components: `PlatinumSpacing.xs/sm/md/lg/xl` on a 4 dp-based scale; `PlatinumDimensions` for icon sizes, insets, and control dimensions; `PlatinumShapes` for small/medium/large/pill; and `MaterialTheme.typography` roles for type. Components should not use literal colors, spacing, or shapes. Use T09 effects only within the approved accessibility and performance constraints.
 
 Palette values remain provisional until foreground/background pairs are checked in both themes. Target WCAG AA contrast: 4.5:1 for normal text and 3:1 for large text and meaningful graphics. Status meaning must also be conveyed with text or icons.
 
