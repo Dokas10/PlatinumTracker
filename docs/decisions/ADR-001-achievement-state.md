@@ -2,6 +2,10 @@
 
 **Status:** Accepted
 
+**M4.1.2 amendment — T01/T04 (approved).** Journey state is independent of achievement completion. Manual annotations, guide steps and fixture data cannot prove a real Steam milestone. Completion never archives or reactivates a journey.
+
+**M4.1.3 clarification — T01.** Only the archive condition changes. An active or paused journey may be archived if and only if the account has at least one historical Steam-verified 100% milestone for that game under T04. Current percentage does not determine eligibility. Without a milestone, pausing an active journey and removing either remain available. New achievements never reactivate archived journeys. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
+
 Persist `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress` as three independent concepts. A missing Steam response is unknown/unavailable, never a locked result. Display `steam_achievement_state` when present; display `manual_achievement_state` separately and never overwrite it during sync. A user can edit or clear `manual_achievement_state` without changing `steam_achievement_state` or `guide_step_progress`. Completing a guide step never automatically completes an achievement.
 
 ## Terminology
