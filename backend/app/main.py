@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .api.auth import AuthApiError, create_auth_router
@@ -18,12 +18,22 @@ from .api.games import create_game_catalog_router
 from .api.health import router as health_router
 from .auth_config import AuthConfig
 from .auth_errors import (
+    AccountStateError,
     InvalidPkceVerifierError,
     InvalidSessionError,
     LoginAttemptExpiredError,
 )
 from .persistence.database import Database
+from .persistence.deletion_repository import DeletionError
+from .services.deletion import DeletionService
 from .services.auth import AuthService, Clock, system_clock_ms
+
+DELETION_MESSAGES = {
+    "deletion_not_started": "Account deletion could not be started. Please try again.",
+    "deletion_status_unknown": "Account deletion status could not be confirmed. Please try again later.",
+    "deletion_incomplete": "Account deletion is incomplete.",
+    "deletion_finalization_unknown": "Account deletion completion could not be confirmed. Please try again later.",
+}
 
 AUTH_CLEANUP_INTERVAL_SECONDS = 60
 AUTH_CLEANUP_SHUTDOWN_WARNING_SECONDS = 30
@@ -60,6 +70,7 @@ def create_app(
     auth_config = AuthConfig.from_env()
     configured_database = database or Database()
     auth_service = AuthService(configured_database, clock)
+    deletion = DeletionService(configured_database, clock)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -90,6 +101,14 @@ def create_app(
             if active:
                 logger.warning("Authentication cleanup still running during shutdown.")
 
+        watchdog = asyncio.create_task(deletion.watchdog(stop))
+        try:
+            await deletion.startup()
+        except BaseException:
+            stop.set()
+            await watchdog
+            raise
+        recovery = asyncio.create_task(deletion.run(stop))
         cleanup_task = asyncio.create_task(cleanup_loop())
         try:
             yield
@@ -106,6 +125,7 @@ def create_app(
             finally:
                 if warning is not None:
                     warning.cancel()
+                await asyncio.shield(asyncio.gather(recovery, watchdog))
 
     application = FastAPI(
         title="Platinum Tracker API", version="1.0.0", lifespan=lifespan
@@ -116,7 +136,16 @@ def create_app(
     application.include_router(health_router)
     application.include_router(create_game_catalog_router())
     application.include_router(create_achievement_catalog_router())
-    application.include_router(create_auth_router(auth_service, auth_config.base_url))
+    application.include_router(create_auth_router(auth_service, auth_config.base_url, deletion))
+
+    @application.exception_handler(AccountStateError)
+    async def account_state_handler(request: Request, exception: AccountStateError) -> PlainTextResponse:
+        logger.error("event=account_state_inconsistent")
+        return PlainTextResponse("Internal Server Error", status_code=500)
+
+    @application.exception_handler(DeletionError)
+    async def deletion_error_handler(request: Request, exception: DeletionError) -> JSONResponse:
+        return _error_response(503, exception.code, DELETION_MESSAGES[exception.code])
 
     @application.exception_handler(AuthApiError)
     async def auth_api_error_handler(

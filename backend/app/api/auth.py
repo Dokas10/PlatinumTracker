@@ -20,6 +20,7 @@ from app.auth_errors import (
 )
 from app.persistence.auth_repository import AuthenticatedIdentity
 from app.services.auth import AuthService
+from app.services.deletion import DeletionService
 
 
 class AuthApiError(Exception):
@@ -104,7 +105,9 @@ def _identity_response(identity: AuthenticatedIdentity) -> IdentityResponse:
     )
 
 
-def create_auth_router(service: AuthService, auth_base_url: str) -> APIRouter:
+def create_auth_router(
+    service: AuthService, auth_base_url: str, deletion: DeletionService
+) -> APIRouter:
     router = APIRouter(route_class=_HttpsAuthRoute)
     authorize_path = "/api/v1/auth/mock/authorize"
     authorize_url = URL(auth_base_url).replace(path=authorize_path)
@@ -176,6 +179,15 @@ def create_auth_router(service: AuthService, auth_base_url: str) -> APIRouter:
         if credentials is None or credentials.scheme.lower() != "bearer":
             raise InvalidSessionError
         service.logout(credentials.credentials)
+
+    @router.delete("/api/v1/account", status_code=204)
+    def delete_account(
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    ) -> None:
+        if credentials is None or credentials.scheme.lower() != "bearer":
+            raise InvalidSessionError
+        # The repository authenticates inside the initial write transaction.
+        deletion.delete(credentials.credentials)
 
     return router
 

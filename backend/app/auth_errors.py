@@ -1,3 +1,7 @@
+class AccountStateError(Exception):
+    """Account status and durable deletion state disagree."""
+
+
 class DuplicateLoginStateError(Exception):
     """A retained login attempt already uses this state hash."""
 
