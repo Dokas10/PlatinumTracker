@@ -35,10 +35,13 @@ def test_migrations_are_idempotent_and_create_catalog_and_auth_schema(tmp_path) 
         "app_sessions",
         "login_attempts",
         "auth_handoffs",
+        "pending_account_deletions",
+        "auth_generation",
+        "deletion_worker_health",
     }
     assert [row["version"] for row in versions] == [
         "0001_initial",
-        "0002_auth_persistence",
+        "0002_auth_persistence", "0003_account_deletion",
     ]
 
 
@@ -72,6 +75,7 @@ def test_auth_schema_uses_approved_primary_keys_and_exact_ttls(tmp_path) -> None
         "created_at_ms",
         "expires_at_ms",
         "completed_at_ms",
+        "generation",
     ]
 
 
@@ -168,6 +172,7 @@ def _migration_snapshot(db):
             for table in (
                 "schema_migrations", "games", "achievement_definitions", "users",
                 "app_sessions", "login_attempts", "auth_handoffs",
+                "pending_account_deletions", "auth_generation", "deletion_worker_health",
             )
         }
 
@@ -184,7 +189,7 @@ def test_qa006_parallel_initializers(tmp_path, monkeypatch, populated):
             conn.execute("INSERT INTO app_sessions VALUES (zeroblob(32),'u',0,2592000000,NULL)")
             conn.execute(
                 "INSERT INTO login_attempts VALUES "
-                "('a',zeroblob(32),?,'fixture://callback',0,600000,1)", ("A" * 43,)
+                "('a',zeroblob(32),?,'fixture://callback',0,600000,1,0)", ("A" * 43,)
             )
             conn.execute("INSERT INTO auth_handoffs VALUES ('a',1,120001,NULL)")
         before = _migration_snapshot(db)
@@ -218,7 +223,7 @@ def test_qa006_parallel_initializers(tmp_path, monkeypatch, populated):
     assert len(closed) == 2 and closed[0] is not closed[1]
     after = _migration_snapshot(db)
     assert [row[0] for row in after["schema_migrations"]] == [
-        "0001_initial", "0002_auth_persistence",
+        "0001_initial", "0002_auth_persistence", "0003_account_deletion",
     ]
     for table in after.keys() - {"schema_migrations"}:
         assert sum(f"CREATE TABLE {table} (" in sql for sql in statements) == int(not populated)
@@ -277,7 +282,7 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
             if "SELECT" in sql and "schema_migrations" in sql:
                 events.append("protected" if self.in_transaction else "unprotected")
                 if self.in_transaction:
-                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 2
+                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 3
             return super().execute(sql, parameters)
 
         def close(self):
@@ -305,9 +310,9 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
         contender.result(timeout=6)
     assert events == [
         "attempt", "busy", "DDL", "writer closed", "acquired",
-        "protected", "protected", "contender closed",
+        "protected", "protected", "protected", "contender closed",
     ]
-    assert len(_migration_snapshot(db)["schema_migrations"]) == 2
+    assert len(_migration_snapshot(db)["schema_migrations"]) == 3
 
 
 @pytest.mark.parametrize("failure", ["sql", "version", "conflict", "timeout"])
@@ -388,3 +393,70 @@ def test_qa006_failure_and_recovery(tmp_path, monkeypatch, failure):
         assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY rowid")] == [
             "0001_base", "0002_next",
         ]
+
+
+def test_m3_upgrade_preserves_existing_attempts_and_generation(tmp_path, monkeypatch):
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    for name in ("0001_initial.sql", "0002_auth_persistence.sql"):
+        (legacy / name).write_bytes((database_module.MIGRATIONS_DIR / name).read_bytes())
+    db = Database(tmp_path / "upgrade.db")
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "MIGRATIONS_DIR", legacy)
+        db.migrate()
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO login_attempts VALUES "
+            "('old',zeroblob(32),?,'fixture://callback',0,600000,1)", ("A" * 43,)
+        )
+        conn.execute("INSERT INTO auth_handoffs VALUES ('old',1,120001,NULL)")
+
+    db.migrate()
+    with db.connect() as conn:
+        assert conn.execute("SELECT generation FROM auth_generation").fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT generation FROM login_attempts JOIN auth_handoffs USING(attempt_id) "
+            "WHERE attempt_id='old' AND consumed_at_ms IS NULL"
+        ).fetchone()[0] == 0
+        conn.execute("UPDATE auth_generation SET generation=2")
+    db.migrate()
+    with db.connect() as conn:
+        assert conn.execute("SELECT generation FROM auth_generation").fetchone()[0] == 2
+        assert conn.execute("SELECT generation FROM login_attempts").fetchone()[0] == 0
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_deletion_schema_enforces_lease_invariants(tmp_path):
+    db = Database(tmp_path / "deletion.db")
+    db.migrate()
+    with db.connect() as conn:
+        indexes = conn.execute("PRAGMA index_list(pending_account_deletions)").fetchall()
+        assert {index["name"] for index in indexes if index["partial"]} == {
+            "idx_deletion_retry_due", "idx_deletion_lease_expiry"
+        }
+        conn.execute("INSERT INTO users VALUES ('u','mock','subject',NULL,'deleting',0,0,1)")
+        insert = (
+            "INSERT INTO pending_account_deletions "
+            "(operation_id,user_id,state,created_at_ms,updated_at_ms,next_attempt_at_ms) "
+            "VALUES (?,?,'retry_wait',1,1,100)"
+        )
+        conn.execute(insert, ("first", "u"))
+        for args in (("second", "u"), ("third", "absent")):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(insert, args)
+        for clause in (
+            "state='invalid'", "state='leased'", "lease_owner='owner'",
+            "lease_expires_at_ms=2", "next_attempt_at_ms=NULL", "alert_pending=2",
+            "lease_generation=-1", "lease_expiration_count=-1", "attempt_count=-1",
+            "failure_count=-1",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(f"UPDATE pending_account_deletions SET {clause}")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO auth_generation VALUES (2, 0)")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE auth_generation SET generation=-1")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO deletion_worker_health VALUES (2, 0, NULL, NULL)")
+        conn.execute("DELETE FROM users WHERE user_id='u'")
+        assert not conn.execute("SELECT 1 FROM pending_account_deletions").fetchall()

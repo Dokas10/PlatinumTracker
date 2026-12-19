@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.auth_errors import (
+    AccountStateError,
     DuplicateLoginStateError,
     InvalidPkceVerifierError,
     LoginAttemptExpiredError,
@@ -29,6 +30,29 @@ class AuthenticatedIdentity:
 @dataclass(frozen=True)
 class CreatedSession:
     expires_at_ms: int
+
+
+def _active(row: sqlite3.Row) -> bool:
+    deleting = row["status"] == "deleting"
+    if deleting != (row["operation_id"] is not None):
+        raise AccountStateError
+    return not deleting
+
+
+def _mock_user(connection: sqlite3.Connection) -> sqlite3.Row | None:
+    user = connection.execute(
+        """
+        SELECT u.user_id, u.identity_source, u.mock_subject, u.steamid64, u.status,
+               d.operation_id
+        FROM users AS u
+        LEFT JOIN pending_account_deletions AS d ON d.user_id = u.user_id
+        WHERE u.mock_subject = ?
+        """,
+        (MOCK_SUBJECT,),
+    ).fetchone()
+    if user is not None and not _active(user):
+        raise LoginAttemptExpiredError
+    return user
 
 
 class AuthRepository:
@@ -71,8 +95,8 @@ class AuthRepository:
                 """
                 INSERT INTO login_attempts (
                     attempt_id, state_hash, code_challenge, redirect_uri,
-                    created_at_ms, expires_at_ms
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    created_at_ms, expires_at_ms, generation
+                ) VALUES (?, ?, ?, ?, ?, ?, (SELECT generation FROM auth_generation))
                 ON CONFLICT(state_hash) DO NOTHING
                 """,
                 (
@@ -102,6 +126,7 @@ class AuthRepository:
                 """
                 SELECT redirect_uri, expires_at_ms, completed_at_ms
                 FROM login_attempts WHERE attempt_id = ?
+                  AND generation = (SELECT generation FROM auth_generation)
                 """,
                 (attempt_id,),
             ).fetchone()
@@ -113,6 +138,7 @@ class AuthRepository:
             ):
                 raise LoginAttemptExpiredError
 
+            _mock_user(connection)
             updated = connection.execute(
                 """
                 UPDATE login_attempts SET completed_at_ms = ?
@@ -151,7 +177,7 @@ class AuthRepository:
                        h.consumed_at_ms
                 FROM login_attempts AS a
                 JOIN auth_handoffs AS h ON h.attempt_id = a.attempt_id
-                WHERE a.attempt_id = ?
+                WHERE a.attempt_id = ? AND a.generation = (SELECT generation FROM auth_generation)
                 """,
                 (attempt_id,),
             ).fetchone()
@@ -164,14 +190,10 @@ class AuthRepository:
                 or row["consumed_at_ms"] is not None
             ):
                 raise LoginAttemptExpiredError
+            user = _mock_user(connection)
             if not hmac.compare_digest(row["code_challenge"], verifier_challenge):
                 raise InvalidPkceVerifierError
 
-            user = connection.execute(
-                "SELECT user_id, identity_source, mock_subject, steamid64, status "
-                "FROM users WHERE mock_subject = ?",
-                (MOCK_SUBJECT,),
-            ).fetchone()
             if user is None:
                 connection.execute(
                     """
@@ -187,8 +209,6 @@ class AuthRepository:
                     "FROM users WHERE user_id = ?",
                     (user_id,),
                 ).fetchone()
-            elif user["status"] != "active":
-                raise LoginAttemptExpiredError
             else:
                 connection.execute(
                     "UPDATE users SET last_login_at_ms = ? WHERE user_id = ?",
@@ -233,30 +253,38 @@ class AuthRepository:
         self, *, token_hash: bytes, clock: Callable[[], int]
     ) -> AuthenticatedIdentity | None:
         with self._database.connect() as connection:
-            row = connection.execute(
-                """
-                SELECT u.user_id, u.identity_source, u.mock_subject, u.steamid64,
-                       s.expires_at_ms
-                FROM app_sessions AS s
-                JOIN users AS u ON u.user_id = s.user_id
-                WHERE s.token_hash = ? AND s.revoked_at_ms IS NULL
-                  AND u.status = 'active'
-                """,
-                (token_hash,),
-            ).fetchone()
-            # A reader can wait for an exclusive lock before fetching the row.
-            if row is None or row["expires_at_ms"] <= clock():
-                return None
-            return AuthenticatedIdentity(
-                user_id=row["user_id"],
-                identity_source=row["identity_source"],
-                mock_subject=row["mock_subject"],
-                steamid64=row["steamid64"],
-            )
+            return self._session_identity(connection, token_hash, clock)
+
+    @staticmethod
+    def _session_identity(
+        connection: sqlite3.Connection, token_hash: bytes, clock: Callable[[], int]
+    ) -> AuthenticatedIdentity | None:
+        row = connection.execute(
+            """
+            SELECT u.user_id, u.identity_source, u.mock_subject, u.steamid64,
+                   s.expires_at_ms, u.status, d.operation_id
+            FROM app_sessions AS s
+            JOIN users AS u ON u.user_id = s.user_id
+            LEFT JOIN pending_account_deletions AS d ON d.user_id = u.user_id
+            WHERE s.token_hash = ? AND s.revoked_at_ms IS NULL
+            """,
+            (token_hash,),
+        ).fetchone()
+        # A reader can wait for an exclusive lock before fetching the row.
+        if row is None or row["expires_at_ms"] <= clock() or not _active(row):
+            return None
+        return AuthenticatedIdentity(
+            user_id=row["user_id"],
+            identity_source=row["identity_source"],
+            mock_subject=row["mock_subject"],
+            steamid64=row["steamid64"],
+        )
 
     def revoke_active_session(self, *, token_hash: bytes, clock: Callable[[], int]) -> bool:
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if self._session_identity(connection, token_hash, clock) is None:
+                return False
             now_ms = clock()
             updated = connection.execute(
                 """

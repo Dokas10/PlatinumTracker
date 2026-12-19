@@ -767,7 +767,7 @@ def test_shutdown_during_threaded_cleanup_is_safe(
             assert db.execute("SELECT COUNT(*) FROM auth_handoffs").fetchone()[0] == (
                 2 if rolled_back else 0
             )
-            assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
+            assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
             tables = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )}
@@ -1700,7 +1700,7 @@ def valid_requests(auth_environment):
     pending = start_login(app)[0]
     with database.connect() as conn:
         conn.execute(
-            "INSERT INTO login_attempts VALUES (?,randomblob(32),?,?,0,600000,NULL)",
+            "INSERT INTO login_attempts VALUES (?,randomblob(32),?,?,0,600000,NULL,0)",
             (str(uuid.uuid4()), pkce_challenge(verifier), "platinumtracker://auth/callback"),
         )
     assert all(_auth_rows(database).values())
@@ -1873,7 +1873,7 @@ def test_startup_cleanup_preserves_valid_and_retained_auth_records(auth_environm
             attempt_id = str(uuid.uuid4())
             created = expiry - LOGIN_ATTEMPT_TTL_MS
             conn.execute(
-                "INSERT INTO login_attempts VALUES (?,randomblob(32),?,?,?,?,?)",
+                "INSERT INTO login_attempts VALUES (?,randomblob(32),?,?,?,?,?,0)",
                 (attempt_id, pkce_challenge(verifier), "platinumtracker://auth/callback",
                  created, expiry, created),
             )
@@ -2007,6 +2007,14 @@ def test_deleting_account_rejects_exchange_and_existing_session(auth_environment
             (clock(),),
         )
         assert updated.rowcount == 1
+        conn.execute(
+            """
+            INSERT INTO pending_account_deletions
+                (operation_id, user_id, state, created_at_ms, updated_at_ms, next_attempt_at_ms)
+            SELECT ?, user_id, 'retry_wait', ?, ?, ? FROM users
+            """,
+            (str(uuid.uuid4()), clock(), clock(), clock() + 30000),
+        )
         handoff = conn.execute(
             "SELECT consumed_at_ms FROM auth_handoffs WHERE attempt_id = ?", (attempt_id,)
         ).fetchone()
@@ -2075,3 +2083,115 @@ def test_service_rejects_unauthorized_redirect_without_writes(auth_environment):
             redirect_uri="platinumtracker://auth/callback/extra",
         )
     assert _auth_rows(database) == before
+
+
+@pytest.mark.parametrize("status", ["active", "deleting"])
+def test_account_state_mismatch_refuses_authentication(auth_environment, status):
+    app, database, clock = auth_environment
+    token = exchange(app, *complete_login(app)).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    handoff = complete_login(app)
+    authorization = start_login(app)[3]["authorization_url"]
+    with database.connect() as conn:
+        if status == "active":
+            conn.execute(
+                """
+                INSERT INTO pending_account_deletions
+                    (operation_id, user_id, state, created_at_ms, updated_at_ms, next_attempt_at_ms)
+                SELECT ?, user_id, 'retry_wait', ?, ?, ? FROM users
+                """,
+                (str(uuid.uuid4()), clock(), clock(), clock()),
+            )
+        else:
+            conn.execute(
+                "UPDATE users SET status='deleting', deletion_requested_at_ms=?", (clock(),)
+            )
+        pending = conn.execute("SELECT * FROM pending_account_deletions").fetchall()
+
+    before = _auth_rows(database)
+    for result in (
+        request(app, "GET", "/api/v1/me", headers=headers),
+        request(app, "POST", "/api/v1/auth/logout", headers=headers),
+        request(app, "GET", authorization),
+        exchange(app, *handoff),
+    ):
+        assert result.status_code == 500
+        assert result.text == "Internal Server Error"
+    assert _auth_rows(database) == before
+    with database.connect() as conn:
+        assert conn.execute("SELECT * FROM pending_account_deletions").fetchall() == pending
+    clock.advance(SESSION_TTL_MS)
+    assert request(app, "GET", "/api/v1/me", headers=headers).status_code == 401
+
+
+def test_generation_invalidates_attempts_without_releasing_states(auth_environment):
+    from app.persistence.deletion_repository import DeletionRepository
+
+    app, db, clock = auth_environment
+    token = exchange(app, *complete_login(app)).json()["access_token"]
+    old = start_login(app)
+    old_handoff = complete_login(app)
+    repo = DeletionRepository(db, clock)
+    lease = repo.begin(hashlib.sha256(token.encode()).digest())
+    assert lease is not None
+    during = start_login(app)
+    with db.connect() as conn:
+        generations = dict(conn.execute("SELECT attempt_id, generation FROM login_attempts"))
+    assert generations[old[0]] == generations[old_handoff[0]] == 0
+    assert generations[during[0]] == 1
+    assert request(app, "GET", during[3]["authorization_url"]).status_code == 410
+    repo.finalize(lease)
+
+    restarted = create_app(Database(db.path), clock)
+    for attempt in (old, during):
+        response = request(restarted, "GET", attempt[3]["authorization_url"])
+        assert response.status_code == 410
+        assert response.json() == ATTEMPT_ERROR
+        assert_duplicate_response(submit_login(restarted, attempt[2]))
+    response = exchange(restarted, *old_handoff)
+    assert response.status_code == 410
+    assert response.json() == ATTEMPT_ERROR
+    assert not _auth_rows(db)["users"]
+    assert exchange(restarted, *complete_login(restarted)).status_code == 200
+    assert _auth_rows(db)["users"][0][0] != lease.user_id
+    clock.advance(LOGIN_ATTEMPT_TTL_MS + 24 * 60 * 60 * 1000)
+    assert submit_login(restarted, old[2]).status_code == 201
+
+
+@pytest.mark.parametrize("step", ["authorize", "exchange"])
+def test_deletion_between_opportunistic_cleanup_and_auth_write(auth_environment, monkeypatch, step):
+    from app.persistence.deletion_repository import DeletionRepository
+
+    app, db, clock = auth_environment
+    token = exchange(app, *complete_login(app)).json()["access_token"]
+    authorization = start_login(app)[3]["authorization_url"]
+    handoff = complete_login(app)
+    purge = AuthRepository.purge_expired_records
+    paused = threading.Event()
+    resume = threading.Event()
+
+    def pause_after_purge(repository, now):
+        purge(repository, now)
+        paused.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr(AuthRepository, "purge_expired_records", pause_after_purge)
+    with ThreadPoolExecutor(1) as pool:
+        if step == "authorize":
+            worker = pool.submit(request, app, "GET", authorization)
+        else:
+            worker = pool.submit(exchange, app, *handoff)
+        try:
+            assert paused.wait(5)
+            repo = DeletionRepository(db, clock)
+            lease = repo.begin(hashlib.sha256(token.encode()).digest())
+            assert lease is not None
+            repo.finalize(lease)
+            before = _auth_rows(db)
+            assert not before["users"] and not before["app_sessions"]
+        finally:
+            resume.set()
+        response = worker.result(timeout=5)
+    assert response.status_code == 410
+    assert response.json() == ATTEMPT_ERROR
+    assert _auth_rows(db) == before

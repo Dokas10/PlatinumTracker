@@ -2,6 +2,8 @@
 
 **Status:** Accepted, revised 2026-12-15 to document the approved mandatory-authentication gate, Decisions 26–29 authentication callback/attempt behavior, and local HTTPS architecture and mkcert development workflow.
 
+**M3 mock authentication (Decisions 51–52).** A singleton generation is valid only for the single mock identity. Login creation captures it under the SQLite write lock. Authorization and exchange reject stale generations or deletion in progress using the existing expired-attempt contract. Initial disablement and final removal each advance the generation atomically. An exchange that commits first loses its session at disablement. A later exchange cannot use an earlier attempt or handoff. Only a fresh attempt after removal may create a new account UUID. Preserve attempt retention and callback rules. Never restore removed sessions.
+
 The backend is the OpenID relying party and validates the assertion, return URL, nonce/replay status, and SteamID64. OpenID proves identity only; it does not grant private Steam-data access. This describes the intended real-provider architecture; Phase 1A uses mocked authentication only and does not perform OpenID assertion validation.
 
 | Callback | Benefits | Costs/risks |
