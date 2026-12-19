@@ -209,7 +209,7 @@ Conceptual only; review before implementation.
 
 **GuideProgressIdempotency:** one minimal record per accepted `(user_id, operation_id)`, containing the complete request identity/payload, original operation receipt timestamp/sequence, original canonical result including its timestamp/sequence, and response-contract version needed to reproduce the original response exactly. Retain while the account exists; this record is separate from 90-day history and is deleted on account deletion. Do not retain client/device metadata or unrelated request data.
 
-**Approved Phase 1A account-deletion persistence design:** The SQLite tables, columns, CHECK constraints, foreign keys/cascades, indexes, state transitions, leases, and atomic cleanup lifecycle are defined in the [Phase 1A technical readiness proposal](docs/phase1a-technical-readiness-proposal.md) and ADR-006. M2 implements the catalog (`0001_initial.sql`) and authentication (`0002_auth_persistence.sql`) migrations; the M3 account-deletion persistence design (`pending_account_deletions`) and recovery processing remain approved in design only and are not implemented or authorized. `deletion_worker_health` is optional when an equivalent process heartbeat exists.
+**Approved Phase 1A account-deletion persistence design:** The SQLite tables, columns, CHECK constraints, foreign keys/cascades, indexes, state transitions, leases, and atomic cleanup lifecycle are defined in the [Phase 1A technical readiness proposal](docs/phase1a-technical-readiness-proposal.md) and ADR-006. M2 implements the catalog (`0001_initial.sql`) and authentication (`0002_auth_persistence.sql`) migrations; M3 adds `0003_account_deletion.sql`, a durable deletion worker and local monitoring under Decisions 49–52. `deletion_worker_health` is optional when an equivalent process heartbeat exists.
 
 ## 8. Initial API contract proposal
 
@@ -513,9 +513,9 @@ Implemented foundations include:
 - Android `MainActivity` and `HomeScreen` show backend health, the public fixture game catalog, and synthetic achievement definitions. The achievement UI labels definitions as synthetic and does not display player progress.
 - Backend `main.py` mounts health, public game-catalog, fixture achievement-catalog, and mock authentication routes. `MockSteamProvider` returns synthetic schema/player-state fixtures, not live Steam data.
 
-The following product capabilities remain unimplemented:
+- M3 implements HTTPS `DELETE /api/v1/account`, immediate session removal, fenced recovery and alerting. M3.7.2 independent QA passed. Local validation passed all 284 tests and the three coverage gates. Integration into `master` is pending. See [M3 validation and operational limitations](docs/phase1a-technical-readiness-proposal.md#m3-local-validation). See `backend/tests/test_account_deletion.py`, `test_deletion_repository.py` and `test_deletion_monitor.py`.
 
-- M3 account deletion, including durable pending operations, recovery, monitoring and the deletion endpoint. The accepted contracts describe future behavior. M2 only cleans up authentication attempts and handoffs.
+The following product capabilities remain unimplemented:
 
 - Android authentication flow, including the approved mandatory first-launch authentication gate and integration with the backend mock authentication endpoints.
 - Real Steam/OpenID authentication and live Steam integration, which remain unauthorized and require separate explicit approval.
