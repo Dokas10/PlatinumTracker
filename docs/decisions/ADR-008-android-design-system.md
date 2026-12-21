@@ -3,6 +3,8 @@
 **Status:** Accepted by human approval
 **Original date:** 2026-12-14
 
+**M4.2.1 amendment — M42-07–08 (approved).** Apply T09 incrementally from the first Android implementation. Use account UUIDs to isolate preferences and data. Keep preferences and protected pending operations on logout. Clear the token and reconstructible personal cache, warn about pending changes and never imply remote revocation while offline. Exclude sensitive data from backups. See the [Steam decision record](../real-steam-integration-proposal.md#8-approved-decisions-and-specification-gates).
+
 **M4.1.2 amendment — T07/T09 (approved).** These provisions supersede the previous deferral of all gradients and glow. The existing module and dependency boundaries remain.
 
 Use Home, Library, Tracking and Profile. Open Game Detail on Journey, alongside Achievements and Overview. Store Dark/Light/System, pinned game, last viewed game, revealed spoilers, onboarding completion and celebration reduction or disabling locally per account in Preferences DataStore. No cross-device preference sync in the MVP. Reinstallation may reset preferences.
@@ -15,7 +17,7 @@ Adapt primary buttons, progress, selected tabs and subtle backgrounds or surface
 
 Allow subtle gradients, controlled glow, imagery with readable overlays, microanimations and proportionate celebrations. Avoid permanent animated backgrounds, constant particles and costly effects. Respect reduced motion, accessibility, contrast and image rights. Final colors, fonts, layouts and animation details require prototyping and validation.
 
-Local isolation, logout and erasure mechanics remain open. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
+Specify local storage isolation and secure erasure mechanics under M42-07. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
 
 ## Decision
 

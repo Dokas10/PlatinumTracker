@@ -2,6 +2,10 @@
 
 **Status:** Accepted, revised 2026-12-15. This revision supersedes the earlier periodic-sync policy and aligns with the approved run/item outcome contract; see Decision history.
 
+**M4.2.1 amendment — M42-04–06 (approved).** Persist explicit reactivation before requesting sync. Enforce five active slots transactionally. When full, the player chooses which game to pause. Dispatch sequentially, prioritizing never-synchronized games, then oldest attempt, then Tracking order. A manual bypass starts a new 15-minute window with the bypass already consumed. At quota exhaustion, degrade without queuing automatic Steam work. The daily counter is persistent and global, including retries. Warn at 50,000 calls, alert at 75,000 and suspend new Web API calls at 90,000. Validate the accounting window and specify degraded responses before use. Preserve existing per-user budgets, deadlines, snapshots and idempotency.
+
+Shared schemas start with 24 hours of validity. Refresh only inside authorized synchronization. Never create a verified milestone from an expired or incomplete schema. See the [Steam decision record](../real-steam-integration-proposal.md#8-approved-decisions-and-specification-gates).
+
 **M4.1.2 amendment — T02 (approved).** This replaces the broader app-open selection and unsupported membership policy. Reactivation requests a targeted refresh subject to the same bounds as addition. Its wire representation is open. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
 
 ## Decision
@@ -30,12 +34,12 @@ Before every new achievement call, including retries, recheck account, ownership
 - Each Steam call has a 5-second timeout and at most one retry for a transient failure. Start a retry only if it can fit within the remaining overall budget.
 - Allow one active sync run per user, enforced by a database-backed lock. Coalesce identical in-flight work where possible; do not launch duplicate provider calls.
 - Every request carries an `Idempotency-Key` UUID. Repeating the same key and payload returns the same run/result; reusing the key with a different payload returns `409 idempotency_conflict`. Concurrent identical payloads with different keys return `202` with the active run/status URL; a conflicting payload returns `409 sync_in_progress`.
-- Retain the 15-minute per-user cooldown from each accepted run. App-open and addition/reactivation requests observe it. One explicit per-game refresh may bypass the cooldown per user per window; accepting the bypass starts a new cooldown window. Further bypasses are rejected with the next eligible time. A cooldown rejection starts no provider work and returns `429 sync_cooldown` with `retry_at`.
+- Retain the 15-minute per-user cooldown from each accepted run. App-open and addition/reactivation requests observe it. One explicit per-game refresh may bypass the cooldown per user per window; accepting the bypass restarts the 15-minute window with the bypass already consumed. Further bypasses are rejected with the next eligible time. A cooldown rejection starts no provider work and returns `429 sync_cooldown` with `retry_at`.
 - Apply backend Steam rate limits in addition to the product cooldown. Preserve completed results on failure; do not hide errors or convert them into a successful-looking empty result.
 
 ## Large Tracking Lists and outcomes
 
-At the start of an app-open run, snapshot the user's tracked games and select only active supported pilot entries. Dispatch oldest `last_attempted_at` first (never-attempted first), using Tracking List order as a stable tie-breaker. This scheduling order is internal and does not change the user's displayed order. Persist attempt times so successive app-open runs make progress without a separate queue.
+At the start of an app-open run, snapshot the user's tracked games and select only active supported pilot entries. Dispatch sequentially at first. Prioritize never-synchronized games, then oldest attempt, then Tracking List order. This scheduling order is internal and does not change the user's displayed order. Persist attempt times so successive app-open runs make progress without a separate queue.
 
 `running` is a transient status. Final run statuses are:
 
