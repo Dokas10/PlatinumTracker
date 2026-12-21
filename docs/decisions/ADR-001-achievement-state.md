@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**M4.2.1 amendment — M42-05 (approved).** A milestone requires complete Steam evidence and a current, complete schema. Manual and guide actions never unlock a Steam milestone. Schema expiry cannot invalidate historical archive eligibility under T01. See the [Steam decision record](../real-steam-integration-proposal.md#8-approved-decisions-and-specification-gates).
+
 **M4.1.2 amendment — T01/T04 (approved).** Journey state is independent of achievement completion. Manual annotations, guide steps and fixture data cannot prove a real Steam milestone. Completion never archives or reactivates a journey.
 
 **M4.1.3 clarification — T01.** Only the archive condition changes. An active or paused journey may be archived if and only if the account has at least one historical Steam-verified 100% milestone for that game under T04. Current percentage does not determine eligibility. Without a milestone, pausing an active journey and removing either remain available. New achievements never reactivate archived journeys. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).

@@ -2,6 +2,10 @@
 
 **Status:** Accepted, revised 2026-12-16 to approve the SQLite authentication-attempt/handoff persistence design under Decisions 26–29, the account-deletion persistence model, first-retry Equal Jitter, finalization-unknown recovery contract, Decisions 24–25 account-state reconciliation, and the separate recovery record for residual Steam-derived cleanup.
 
+**M4.2.1 amendment — M42-01, M42-03–07 (approved).** Separate mock and real databases. Use the internal UUID for account-owned records. Persist replay protection and both D51 barriers under ADR-003. Erase affected identifying bindings without leaving a tombstone. Persist global quota accounting including retries. Shared schema cache entries start with 24 hours of validity. Deduplicate milestones by account, game and deterministic hash of sorted identifiers. Specify storage and encoding before implementation.
+
+Commit local guide progress and its outbox operation together under the same UUID. Cache eviction, logout and process shutdown must preserve protected pending writes. Retain the existing server-authoritative version, replay and retention rules. See the [Steam decision record](../real-steam-integration-proposal.md#8-approved-decisions-and-specification-gates).
+
 **M4.1.2 amendment — T01/T04/T05/T08 (approved).** Persist one membership per account/game. Serialize capacity checks with activation. Keep verified completion history independent of membership under ADR-002. Remove history during mandatory account cleanup. Cache eviction must preserve progress and pending writes.
 
 Use rules and verified editorial dependencies to suggest next steps from missing achievements, prerequisites, missables, guide steps, parallel objectives and editorial priorities. Keep navigation free. Use conditional advice where internal game state is unknown.
