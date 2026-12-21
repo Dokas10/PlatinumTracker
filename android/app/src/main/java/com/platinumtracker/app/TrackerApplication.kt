@@ -1,6 +1,8 @@
 package com.platinumtracker.app
 
 import android.app.Application
+import com.platinumtracker.app.core.preferences.PreferencesModule
+import com.platinumtracker.app.settings.ui.ThemePreferenceViewModelFactory
 import com.platinumtracker.app.core.database.DatabaseModule
 import com.platinumtracker.app.core.network.NetworkModule
 import com.platinumtracker.app.home.data.HealthRepositoryImpl
@@ -11,6 +13,9 @@ import com.platinumtracker.app.achievements.data.AchievementCatalogRepositoryImp
 import com.platinumtracker.app.achievements.ui.AchievementCatalogViewModelFactory
 
 class TrackerApplication : Application() {
+    private val preferences by lazy { PreferencesModule(this) }
+    val themePreferenceViewModelFactory by lazy { ThemePreferenceViewModelFactory(preferences) }
+
     val homeViewModelFactory: HomeViewModelFactory by lazy {
         val database = DatabaseModule.create(this)
         val healthApi = NetworkModule.createHealthApi()

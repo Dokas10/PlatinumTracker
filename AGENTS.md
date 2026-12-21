@@ -206,3 +206,16 @@ Explicit human approval is required before:
 - Changing authentication, privacy, or data deletion policies.
 
 These restrictions remain in effect even when implementation work has otherwise been approved.
+
+## Token efficiency
+
+- Read only files and documentation sections relevant to the current task.
+- Avoid repeated repository-wide exploration.
+- Reuse previously validated decisions and evidence.
+- Delegate only when independent expertise or review is necessary.
+- Provide minimal, task-specific context to subagents.
+- Prefer targeted tests during development and full suites at milestone boundaries.
+- Avoid verbose narration and repeated summaries.
+- Report changed files, validation results, blockers and outstanding risks.
+- Limit routine reports to 15 lines.
+- Never reduce security or correctness requirements to save tokens.
