@@ -22,6 +22,14 @@ Do not use the generic term `manual_state` when referring to these distinct conc
 
 ## Authentication
 
+**D58–D60 — Android session and cleanup.** Use [ADR-003](ADR-003-auth-session.md#android-session-and-mock-login-d56d59) for validated UUID binding and local expiry. The wire contracts below remain unchanged.
+
+**D60.** Logout warns about pending changes, clears the local credential and reconstructible personal cache, and preserves preferences and protected pending operations. Offline logout cannot confirm server revocation. A bare 401 ends the session and suspends delivery until the original UUID is validated. It does not establish deletion. Confirmed deletion clears the account's local records and pending work. A 503 `deletion_incomplete` clears the session and queue without claiming completion. Only confirmed `deletion_not_started` permits a safe new attempt. Preserve initial and final uncertainty separately and require reconciliation before another attempt. Never infer success, recreate an account or replay pending changes under another UUID.
+
+**Phase 1C implementation.** Before DELETE, Android removes the pending login attempt and records an encrypted interruption marker with the original session. Ambiguous transport failures, the two uncertain responses and generic server errors block access, callbacks and further requests for deletion. There is no client reconciliation endpoint. Preserve the session for explicit reconciliation without treating it as proof of access. A confirmed rollback requires session verification and fresh confirmation. After 204, a temporary UUID-only cleanup record allows idempotent preference erasure across restarts without repeating DELETE. Remove the record on completion. Mock M3 does not emit 202.
+
+Logout removes both auth entries in one DataStore edit before attempting remote revocation. Independent Keystore revocation protects against failed local writes. A previous interrupted session check cannot grant offline access until validated online. No personal cache or guide outbox exists in Phase 1C. Apply the corresponding D60 cleanup and preservation rules when those stores are introduced.
+
 `POST /api/v1/auth/steam/login`
 
 ```json

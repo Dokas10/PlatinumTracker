@@ -571,20 +571,19 @@ Implemented foundations include:
 - Fixture-backed game and achievement catalogs for Portal 2 (620), Stardew Valley (413150), Hades (1145360), and Terraria (105600).
 - Approved local HTTPS development configuration, including Uvicorn native TLS, developer-specific certificates, and debug-only Android certificate trust.
 - Backend mock authentication and its required persistence (M2), including login attempts, single-use authentication handoffs, PKCE validation, session creation, session validation, and logout. This implementation uses a fixed fixture identity and does not perform real Steam/OpenID authentication or external-account communication.
-- Android `MainActivity` and `HomeScreen` show backend health, the public fixture game catalog, and synthetic achievement definitions. The achievement UI labels definitions as synthetic and does not display player progress.
+- Phase 1C is implemented locally. Android gates navigation on session validation. Debug uses the external browser, encrypted PKCE and mock HTTPS endpoints. Profile displays the validated identity and supports logout and account deletion. Release stays locked without an approved provider. The earlier diagnostic screen is outside the startup flow.
 - Backend `main.py` mounts health, public game-catalog, fixture achievement-catalog, and mock authentication routes. `MockSteamProvider` returns synthetic schema/player-state fixtures, not live Steam data.
 
 - M3 implements HTTPS `DELETE /api/v1/account`, immediate session removal, fenced recovery and alerting. M3.7.2 independent QA passed. Local validation passed all 284 tests and the three coverage gates. M3 backend deletion merged into `master` in [PR #8](https://github.com/Dokas10/PlatinumTracker/pull/8) at `4834954`. [Post-merge CI](https://github.com/Dokas10/PlatinumTracker/actions/runs/50429039372) confirmed 284 passes and all coverage gates. See [M3 validation and operational limitations](docs/phase1a-technical-readiness-proposal.md#m3-local-validation). See `backend/tests/test_account_deletion.py`, `test_deletion_repository.py` and `test_deletion_monitor.py`.
 
 The following product capabilities remain unimplemented:
 
-- Android authentication flow, including the approved mandatory first-launch authentication gate and integration with the backend mock authentication endpoints.
 - Real Steam/OpenID authentication and live Steam integration, which remain unauthorized and require separate explicit approval.
 - Library import and synchronization, including persistence of the user's Steam Library snapshot.
 - Achievement synchronization and persistent `manual_achievement_state`.
 - Cross-device `guide_step_progress` persistence and offline delivery.
 - Curated guides, AI guide generation, and community reports.
-- Profiles, personal distinctions, and monetization.
+- Full profiles beyond mock account management, personal distinctions, and monetization.
 
 The project has accepted designs and API contracts for some future capabilities, notably authentication, synchronization, API behavior, privacy, provenance, and visual foundations. A documented design, API contract, or fixture is not evidence that a feature is implemented or that external access is approved.
 
