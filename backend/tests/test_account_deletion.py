@@ -10,7 +10,7 @@ from app.main import create_app
 from app.persistence.database import Database
 from app.persistence.deletion_repository import DeletionError, DeletionRepository
 from tests.test_auth_api import (
-    ATTEMPT_ERROR, MutableClock, complete_login, exchange, request, start_login, submit_login,
+    ATTEMPT_ERROR, MutableClock, choose, complete_login, exchange, request, start_login, submit_login,
 )
 
 ACCOUNT = "/api/v1/account"
@@ -105,7 +105,7 @@ def test_delete_incomplete_restart_and_replay(env, caplog):
     assert pending["state"] == "retry_wait" and pending["failure_count"] == 1
     assert 15_000 <= pending["next_attempt_at_ms"] - clock() <= 30_000
     _, _, _, login = start_login(app)
-    assert request(app, "GET", login["authorization_url"]).status_code == 410
+    assert choose(app, login["authorization_url"]).status_code == 410
     with db.connect() as conn:
         conn.execute("DROP TRIGGER reject_final")
 

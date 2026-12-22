@@ -73,7 +73,8 @@ Apply the design system incrementally from the first Android implementation.
 
 ### Phase 1D — Multi-user security (M42-01–03)
 
-- Specify browser binding, nonce retention, domain and library suitability before live authentication. Prove configuration isolation and hybrid D51 fencing at both deletion commits with concurrent, restarted and cross-account fixture tests. Review aggregate disruption before scaling.
+- Implemented locally under D61–D62. The backend chooser supports two mock identities. Migration 0004 isolates the mock domain and applies the hybrid D51 barriers at both deletion commits. Android checks both the subject and UUID. Regression coverage includes concurrent binding, exchange, rollback, recovery, cross-account isolation and recreation.
+- Before live authentication, specify browser binding, nonce retention, domain and library suitability. Review aggregate disruption before scaling.
 
 ## Pre-integration validation and approval gate
 Before real external integration, obtain explicit human approval to perform the proposed live validation. Then validate current Steam Web API/OpenID behavior and access limitations, and manually review retrieval/reuse rights for candidate guide sources. Record evidence, inaccessible cases, and permitted use in the pilot checklist. Creating API keys, connecting external accounts, and making live requests each require explicit approval. Do not proceed to real provider integration until validation results and a separate integration approval are recorded.

@@ -24,6 +24,7 @@ from .auth_errors import (
     LoginAttemptExpiredError,
 )
 from .persistence.database import Database
+from .persistence.auth_repository import MOCK_SUBJECTS
 from .persistence.deletion_repository import DeletionError
 from .services.deletion import DeletionService
 from .services.auth import AuthService, Clock, system_clock_ms
@@ -64,6 +65,38 @@ def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
     )
 
 
+def _check_mock_domain(database: Database, *, migrated: bool) -> None:
+    # Check before migrating or starting cleanup, including legacy mock databases.
+    with database.connect() as conn:
+        conn.execute("BEGIN")
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*'"
+        )}
+        if migrated or "auth_domain" in tables:
+            row = conn.execute("SELECT mode FROM auth_domain WHERE singleton_id=1").fetchone()
+            if row is None or row[0] != "mock":
+                raise ValueError("Incompatible authentication database")
+        elif tables:
+            if "schema_migrations" not in tables:
+                raise ValueError("Unrecognized authentication database")
+            versions = tuple(row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version"))
+            legacy = ("0001_initial", "0002_auth_persistence", "0003_account_deletion")
+            expected = {"schema_migrations"}
+            for names in (
+                {"games", "achievement_definitions"},
+                {"users", "app_sessions", "login_attempts", "auth_handoffs"},
+                {"pending_account_deletions", "auth_generation", "deletion_worker_health"},
+            )[:len(versions)]:
+                expected.update(names)
+            if versions != legacy[:len(versions)] or tables != expected:
+                raise ValueError("Unrecognized authentication database")
+        if "users" in tables and conn.execute(
+            "SELECT 1 FROM users WHERE identity_source != 'mock' OR mock_subject NOT IN (?, ?) LIMIT 1",
+            MOCK_SUBJECTS,
+        ).fetchone():
+            raise ValueError("Incompatible authentication identities")
+
+
 def create_app(
     database: Database | None = None, clock: Clock = system_clock_ms
 ) -> FastAPI:
@@ -74,7 +107,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        _check_mock_domain(configured_database, migrated=False)
         configured_database.migrate()
+        _check_mock_domain(configured_database, migrated=True)
         auth_service.cleanup_expired_records()
         stop = asyncio.Event()
         active = False
@@ -159,6 +194,7 @@ def create_app(
     async def expired_attempt_handler(
         request: Request, exception: LoginAttemptExpiredError
     ) -> JSONResponse:
+        logger.info("event=auth_attempt_rejected reason=expired_or_ineligible")
         return _error_response(
             410,
             "login_attempt_expired",

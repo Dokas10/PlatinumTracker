@@ -37,11 +37,11 @@ def test_migrations_are_idempotent_and_create_catalog_and_auth_schema(tmp_path) 
         "auth_handoffs",
         "pending_account_deletions",
         "auth_generation",
-        "deletion_worker_health",
+        "deletion_worker_health", "auth_domain", "mock_handoff_bindings", "auth_barrier_metrics",
     }
     assert [row["version"] for row in versions] == [
         "0001_initial",
-        "0002_auth_persistence", "0003_account_deletion",
+        "0002_auth_persistence", "0003_account_deletion", "0004_mock_bindings",
     ]
 
 
@@ -173,6 +173,7 @@ def _migration_snapshot(db):
                 "schema_migrations", "games", "achievement_definitions", "users",
                 "app_sessions", "login_attempts", "auth_handoffs",
                 "pending_account_deletions", "auth_generation", "deletion_worker_health",
+                "auth_domain", "mock_handoff_bindings", "auth_barrier_metrics",
             )
         }
 
@@ -223,7 +224,7 @@ def test_qa006_parallel_initializers(tmp_path, monkeypatch, populated):
     assert len(closed) == 2 and closed[0] is not closed[1]
     after = _migration_snapshot(db)
     assert [row[0] for row in after["schema_migrations"]] == [
-        "0001_initial", "0002_auth_persistence", "0003_account_deletion",
+        "0001_initial", "0002_auth_persistence", "0003_account_deletion", "0004_mock_bindings",
     ]
     for table in after.keys() - {"schema_migrations"}:
         assert sum(f"CREATE TABLE {table} (" in sql for sql in statements) == int(not populated)
@@ -282,7 +283,7 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
             if "SELECT" in sql and "schema_migrations" in sql:
                 events.append("protected" if self.in_transaction else "unprotected")
                 if self.in_transaction:
-                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 3
+                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 4
             return super().execute(sql, parameters)
 
         def close(self):
@@ -310,9 +311,9 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
         contender.result(timeout=6)
     assert events == [
         "attempt", "busy", "DDL", "writer closed", "acquired",
-        "protected", "protected", "protected", "contender closed",
+        "protected", "protected", "protected", "protected", "contender closed",
     ]
-    assert len(_migration_snapshot(db)["schema_migrations"]) == 3
+    assert len(_migration_snapshot(db)["schema_migrations"]) == 4
 
 
 @pytest.mark.parametrize("failure", ["sql", "version", "conflict", "timeout"])
@@ -413,6 +414,8 @@ def test_m3_upgrade_preserves_existing_attempts_and_generation(tmp_path, monkeyp
 
     db.migrate()
     with db.connect() as conn:
+        assert not conn.execute("SELECT * FROM mock_handoff_bindings").fetchall()
+        assert conn.execute("SELECT mode FROM auth_domain").fetchone()[0] == "mock"
         assert conn.execute("SELECT generation FROM auth_generation").fetchone()[0] == 0
         assert conn.execute(
             "SELECT generation FROM login_attempts JOIN auth_handoffs USING(attempt_id) "

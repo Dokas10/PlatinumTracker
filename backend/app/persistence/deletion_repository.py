@@ -7,6 +7,7 @@ import sqlite3
 from uuid import uuid4
 
 from app.auth_errors import AccountStateError, InvalidSessionError
+from app.persistence.auth_repository import MOCK_SUBJECTS
 from app.persistence.database import Database
 
 
@@ -51,7 +52,41 @@ def _owns(row: sqlite3.Row | None, lease: Lease, now: int) -> bool:
     )
 
 
-def _advance_generation(conn: sqlite3.Connection) -> None:
+def _invalidate_attempts(conn: sqlite3.Connection, user_id: str, now: int) -> None:
+    subject = conn.execute(
+        "SELECT mock_subject FROM users WHERE user_id = ? AND identity_source = 'mock'",
+        (user_id,),
+    ).fetchone()
+    if subject is None or subject[0] not in MOCK_SUBJECTS:
+        raise AccountStateError
+
+    # Count only live proofs crossing this barrier. Rollback includes these counters.
+    conn.execute(
+        """UPDATE auth_barrier_metrics SET
+           anonymous_invalidations = anonymous_invalidations + (
+               SELECT COUNT(*) FROM login_attempts
+               WHERE completed_at_ms IS NULL AND expires_at_ms > ?
+                 AND generation = (SELECT generation FROM auth_generation)
+           ),
+           bound_invalidations = bound_invalidations + (
+               SELECT COUNT(*) FROM mock_handoff_bindings b
+               JOIN auth_handoffs h USING(attempt_id)
+               JOIN login_attempts a USING(attempt_id)
+               WHERE b.mock_subject = ? AND h.consumed_at_ms IS NULL
+                 AND h.expires_at_ms > ? AND a.expires_at_ms > ?
+           )""",
+        (now, subject[0], now, now),
+    )
+    conn.execute(
+        "DELETE FROM auth_handoffs WHERE attempt_id IN "
+        "(SELECT attempt_id FROM mock_handoff_bindings WHERE mock_subject = ?)",
+        (subject[0],),
+    )
+    if conn.execute(
+        "SELECT 1 FROM mock_handoff_bindings WHERE mock_subject = ?", (subject[0],)
+    ).fetchone():
+        raise AccountStateError
+
     if conn.execute(
         "UPDATE auth_generation SET generation = generation + 1 WHERE singleton_id = 1"
     ).rowcount != 1:
@@ -70,9 +105,11 @@ class DeletionRepository:
                 conn.execute("BEGIN IMMEDIATE")
                 now = self._clock()
                 session = conn.execute(
-                    "SELECT user_id FROM app_sessions WHERE token_hash = ? "
+                    "SELECT user_id FROM app_sessions JOIN users USING(user_id) "
+                    "WHERE token_hash = ? AND identity_source = 'mock' "
+                    "AND mock_subject IN (?, ?) "
                     "AND revoked_at_ms IS NULL AND expires_at_ms > ?",
-                    (token_hash, now),
+                    (token_hash, *MOCK_SUBJECTS, now),
                 ).fetchone()
                 if session is None:
                     raise InvalidSessionError
@@ -90,7 +127,7 @@ class DeletionRepository:
                     "WHERE user_id = ? AND revoked_at_ms IS NULL", (now, user_id),
                 )
                 conn.execute("DELETE FROM app_sessions WHERE user_id = ?", (user_id,))
-                _advance_generation(conn)
+                _invalidate_attempts(conn, user_id, now)
                 conn.execute(
                     """INSERT INTO pending_account_deletions (
                         operation_id, user_id, state, created_at_ms, updated_at_ms,
@@ -216,9 +253,10 @@ class DeletionRepository:
                 row = _state(conn, lease.user_id)
                 if lost is not None and lost():
                     raise DeletionError("deletion_incomplete")
-                if not _owns(row, lease, self._clock()) or row["alert_pending"]:
+                now = self._clock()
+                if not _owns(row, lease, now) or row["alert_pending"]:
                     raise DeletionError("deletion_incomplete")
-                _advance_generation(conn)
+                _invalidate_attempts(conn, lease.user_id, now)
                 # Account-owned rows, including the operation, cascade atomically.
                 conn.execute("DELETE FROM users WHERE user_id = ?", (lease.user_id,))
                 # Roll back the cascade and generation change if renewal failed

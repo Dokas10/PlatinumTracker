@@ -59,9 +59,13 @@ class AuthService:
         )
         return LoginAttempt(attempt_id=attempt_id, expires_at_ms=expires_at_ms)
 
-    def complete_mock_authorization(self, attempt_id: str) -> str:
+    def validate_mock_attempt(self, attempt_id: str) -> None:
+        self._repository.validate_mock_attempt(attempt_id=attempt_id, clock=self._clock)
+
+    def complete_mock_authorization(self, attempt_id: str, mock_subject: str) -> str:
         return self._repository.complete_mock_authorization(
             attempt_id=attempt_id,
+            mock_subject=mock_subject,
             clock=self._clock,
         )
 

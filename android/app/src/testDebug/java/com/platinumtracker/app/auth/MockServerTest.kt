@@ -30,13 +30,37 @@ class MockServerTest {
             else Response.error(status, """{"error":{"code":"$code"}}""".toResponseBody())
         }
         override suspend fun login(request: Map<String, String>): Response<JsonObject> = error("unexpected")
-        override suspend fun exchange(request: Map<String, String>): Response<JsonObject> = error("unexpected")
+        override suspend fun exchange(request: Map<String, String>): Response<JsonObject> = Response.success(reply)
         override suspend fun me(authorization: String): Response<JsonObject> {
             assertEquals("Bearer sample", authorization)
             if (status != 200) return Response.error(status, "".toResponseBody())
             return Response.success(reply)
         }
     })
+
+    @Test
+    fun onlyApprovedSubjectsCanExchangeAndMustMatchMe() = runTest {
+        for (subject in listOf("fixture-user-001", "fixture-user-002", "fixture-user-003")) {
+            reply = identity().apply {
+                remove("user_id")
+                addProperty("mock_subject", subject)
+                addProperty("access_token", "sample")
+                addProperty("token_type", "Bearer")
+                addProperty("expires_at", "2026-01-01T00:00:00Z")
+            }
+            val result = runCatching { server.exchange(id, "verifier") }
+            if (subject == "fixture-user-003") {
+                assertTrue(result.exceptionOrNull() is AuthFailure)
+                continue
+            }
+            assertEquals(subject, result.getOrThrow().subject)
+            reply = identity().apply { addProperty("mock_subject", subject) }
+            assertEquals(id, server.me("sample", subject))
+            if (subject != LegacySubject) {
+                assertTrue(runCatching { server.me("sample", LegacySubject) }.exceptionOrNull() is AuthFailure)
+            }
+        }
+    }
 
     @Test
     fun outcomesAreBoundToHttpStatusAndAction() = runTest {
@@ -65,15 +89,15 @@ class MockServerTest {
     @Test
     fun rateLimitIsNotRevocation() = runTest {
         status = 429
-        val error = runCatching { server.me("sample") }.exceptionOrNull() as AuthFailure
+        val error = runCatching { server.me("sample", LegacySubject) }.exceptionOrNull() as AuthFailure
         assertEquals(Failure.UNAVAILABLE, error.reason)
         status = 200
-        assertEquals(id, server.me("sample"))
+        assertEquals(id, server.me("sample", LegacySubject))
     }
 
     @Test
     fun onlyCanonicalMockIdentityCanOwnSession() = runTest {
-        assertEquals(id, server.me("sample"))
+        assertEquals(id, server.me("sample", LegacySubject))
         for (invalid in listOf(
             identity().apply { remove("user_id") },
             identity().apply { addProperty("user_id", "1-1-1-1-1") },
@@ -84,7 +108,7 @@ class MockServerTest {
             identity().apply { addProperty("identity_source", "steam") },
         )) {
             reply = invalid
-            assertTrue(runCatching { server.me("sample") }.isFailure)
+            assertTrue(runCatching { server.me("sample", LegacySubject) }.isFailure)
         }
     }
 }

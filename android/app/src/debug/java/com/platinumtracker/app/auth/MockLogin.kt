@@ -19,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
 internal const val Callback = "platinumtracker://auth/callback"
 internal const val MockOrigin = "https://10.0.2.2:8000/"
 internal class Attempt(val id: UUID, val url: String, val expiry: Instant)
-internal class Grant(val token: String, val expiry: Instant)
+internal class Grant(val token: String, val expiry: Instant, val subject: String)
 internal enum class Failure { RESTART, INVALID_SESSION, INVALID_RESPONSE, UNAVAILABLE }
 internal class AuthFailure(val reason: Failure) : IOException()
 
@@ -27,7 +27,7 @@ internal interface AuthServer {
     suspend fun end(token: String, delete: Boolean): Access.Locked
     suspend fun login(state: String, challenge: String): Attempt
     suspend fun exchange(id: UUID, verifier: String): Grant
-    suspend fun me(token: String): UUID
+    suspend fun me(token: String, expectedSubject: String): UUID
 }
 
 internal fun canonicalId(text: String): UUID {
@@ -190,9 +190,12 @@ internal class MockLogin(
             return reason
         }
         if (exchanged == null && !interrupted) storage.write(Slot.SESSION, Session.CHECKING + record)
+        // Phase 1C encrypted records predate the chooser and only admitted fixture 001.
+        val subject = session.subject ?: LegacySubject
+        if (subject !in mockSubjects) return reject(Access.Locked.Invalid)
         var offline = false
         val owner = try {
-            exchanged ?: server.me(session.token)
+            exchanged ?: server.me(session.token, subject)
         } catch (e: AuthFailure) {
             if (e.reason == Failure.INVALID_SESSION || e.reason == Failure.INVALID_RESPONSE) {
                 return reject(Access.Locked.Invalid)
@@ -208,7 +211,7 @@ internal class MockLogin(
         if (owner != session.owner) return reject(Access.Locked.Invalid)
         if (!session.validAt(now())) return reject(Access.Locked.Expired)
         if (exchanged == null) storage.write(Slot.SESSION, session.encode())
-        return Access.Granted(PreferenceAccount(PreferenceEnvironment.MOCK, owner), MockSubject, session.deadline, offline)
+        return Access.Granted(PreferenceAccount(PreferenceEnvironment.MOCK, owner), subject, session.deadline, offline)
             .also { activeGrant = it }
     }
 
@@ -230,11 +233,11 @@ internal class MockLogin(
             throw error
         }
         storage.write(Slot.ATTEMPT, null)
-        val owner = server.me(grant.token)
+        val owner = server.me(grant.token, grant.subject)
         val issued = now()
         if (!issued.isBefore(grant.expiry)) throw AuthFailure(Failure.INVALID_SESSION)
         activeGrant = null
-        storage.write(Slot.SESSION, Session(owner, grant.token, issued, grant.expiry).encode())
+        storage.write(Slot.SESSION, Session(owner, grant.token, issued, grant.expiry, grant.subject).encode())
         return owner
     }
 }

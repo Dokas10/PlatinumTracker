@@ -16,7 +16,8 @@ import retrofit2.http.DELETE
 import okhttp3.ResponseBody
 import com.google.gson.JsonParser
 
-internal const val MockSubject = "fixture-user-001"
+internal const val LegacySubject = "fixture-user-001"
+internal val mockSubjects = setOf(LegacySubject, "fixture-user-002")
 
 internal interface MockApi {
     @POST("api/v1/auth/logout")
@@ -67,28 +68,30 @@ internal class MockServer(private val api: MockApi = createApi()) : AuthServer {
 
     override suspend fun exchange(id: UUID, verifier: String): Grant {
         val body = api.exchange(mapOf("attempt_id" to id.toString(), "code_verifier" to verifier)).checked(200)
-        body.requireMock()
+        val subject = body.requireMock()
         val token = body.string("access_token")
         if (body.string("token_type") != "Bearer" || !token.matches(Regex("[A-Za-z0-9_-]+"))) {
             throw AuthFailure(Failure.INVALID_RESPONSE)
         }
-        return Grant(token, Instant.parse(body.string("expires_at")))
+        return Grant(token, Instant.parse(body.string("expires_at")), subject)
     }
 
-    override suspend fun me(token: String): UUID {
+    override suspend fun me(token: String, expectedSubject: String): UUID {
         val response = api.me("Bearer $token")
         if (response.code() != 200 && response.code() != 401) {
             response.errorBody()?.close()
             throw AuthFailure(Failure.UNAVAILABLE)
         }
         val body = response.checked(200)
-        body.requireMock()
+        if (body.requireMock() != expectedSubject) throw AuthFailure(Failure.INVALID_RESPONSE)
         return canonicalId(body.string("user_id"))
     }
 
-    private fun JsonObject.requireMock() {
-        if (string("identity_source") != "mock" || string("mock_subject") != MockSubject ||
+    private fun JsonObject.requireMock(): String {
+        val subject = string("mock_subject")
+        if (string("identity_source") != "mock" || subject !in mockSubjects ||
             get("steamid64")?.isJsonNull != true) throw AuthFailure(Failure.INVALID_RESPONSE)
+        return subject
     }
 
     private fun JsonObject.string(name: String): String {
