@@ -56,6 +56,7 @@ def request(
     url: str,
     *,
     json: dict | None = None,
+    content: bytes | None = None,
     headers: dict[str, str] | None = None,
     base_url: str = "https://testserver",
 ) -> httpx.Response:
@@ -64,7 +65,7 @@ def request(
         async with httpx.AsyncClient(
             transport=transport, base_url=base_url, follow_redirects=False
         ) as client:
-            return await client.request(method, url, json=json, headers=headers)
+            return await client.request(method, url, json=json, content=content, headers=headers)
 
     return asyncio.run(execute())
 
@@ -110,9 +111,22 @@ def start_login(app, *, verifier: str = "a" * 43, state: str | None = None):
     return attempt_id, verifier, state, result
 
 
+def selection(url, subject="fixture-user-001"):
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "https://testserver"
+    return {
+        "headers": {"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"},
+        "content": f"subject={subject}".encode(),
+    }
+
+
+def choose(app, url, subject="fixture-user-001"):
+    return request(app, "POST", url, **selection(url, subject))
+
+
 def complete_login(app, *, verifier: str = "a" * 43):
     attempt_id, verifier, state, result = start_login(app, verifier=verifier)
-    callback = request(app, "GET", result["authorization_url"])
+    callback = choose(app, result["authorization_url"])
     assert callback.status_code == 302
     assert callback.headers["location"] == (
         f"platinumtracker://auth/callback?attempt_id={attempt_id}"
@@ -316,7 +330,7 @@ def test_mock_authorization_redirect_and_replays_return_410(auth_environment) ->
     app, _, _ = auth_environment
     attempt_id, verifier, _, login = start_login(app)
 
-    completed = request(app, "GET", login["authorization_url"])
+    completed = choose(app, login["authorization_url"])
     repeated_completion = request(app, "GET", login["authorization_url"])
 
     first = exchange(app, attempt_id, verifier)
@@ -482,8 +496,8 @@ def test_concurrent_mock_authorization_creates_one_handoff(auth_environment, mon
         ) as client:
             return await asyncio.wait_for(
                 asyncio.gather(
-                    client.get(login["authorization_url"]),
-                    client.get(login["authorization_url"]),
+                    client.post(login["authorization_url"], **selection(login["authorization_url"])),
+                    client.post(login["authorization_url"], **selection(login["authorization_url"])),
                 ),
                 timeout=5,
             )
@@ -767,7 +781,7 @@ def test_shutdown_during_threaded_cleanup_is_safe(
             assert db.execute("SELECT COUNT(*) FROM auth_handoffs").fetchone()[0] == (
                 2 if rolled_back else 0
             )
-            assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+            assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4
             tables = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )}
@@ -1137,7 +1151,7 @@ def test_contention_expiry_rejects_attempt_or_handoff(auth_environment, monkeypa
         clock.advance(LOGIN_ATTEMPT_TTL_MS - 1)
 
     def authorize():
-        return request(app, "GET", login["authorization_url"])
+        return choose(app, login["authorization_url"])
 
     if stage == "authorize":
         operation = authorize
@@ -1199,7 +1213,7 @@ def test_contention_valid_flow_uses_protected_creation_times(auth_environment, m
     )
     created = clock()
     response = contend(
-        monkeypatch, database, clock, lambda: request(app, "GET", login["authorization_url"])
+        monkeypatch, database, clock, lambda: choose(app, login["authorization_url"])
     )
     assert response.status_code == 302
     authorized = clock()
@@ -1271,7 +1285,7 @@ def test_duplicate_state_preserves_original(auth_environment, stage):
     app, database, clock = auth_environment
     attempt_id, verifier, state, login = start_login(app)
     if stage == "completed":
-        assert request(app, "GET", login["authorization_url"]).status_code == 302
+        assert choose(app, login["authorization_url"]).status_code == 302
     before = login_records(database, state)
     assert before[0]["attempt_id"] == attempt_id
     assert before[0]["code_challenge"] == pkce_challenge(verifier)
@@ -1287,7 +1301,7 @@ def test_duplicate_state_preserves_original(auth_environment, stage):
 def test_duplicate_state_available_after_purge(auth_environment):
     app, database, clock = auth_environment
     old_id, verifier, state, login = start_login(app)
-    assert request(app, "GET", login["authorization_url"]).status_code == 302
+    assert choose(app, login["authorization_url"]).status_code == 302
     original, issued = login_records(database, state)
     assert original["attempt_id"] == issued[0]["attempt_id"] == old_id
     clock.advance(LOGIN_ATTEMPT_TTL_MS + 24 * 60 * 60 * 1000)
@@ -1528,7 +1542,7 @@ def test_configured_origin_full_flow(tmp_path, monkeypatch, suffix):
     attempt_id = login.json()["attempt_id"]
     url = login.json()["authorization_url"]
     assert url == f"{LOCAL_ORIGIN}/api/v1/auth/mock/authorize?attempt_id={attempt_id}"
-    redirect = request(app, "GET", url)
+    redirect = choose(app, url)
     assert redirect.status_code == 302
     assert redirect.headers["location"] == f"platinumtracker://auth/callback?attempt_id={attempt_id}"
 
@@ -1584,6 +1598,9 @@ PROTECTED = {LOGIN: "POST", AUTHORIZE: "GET", EXCHANGE: "POST", ME: "GET", LOGOU
 
 def test_qa007_included_routes(auth_environment):
     app = auth_environment[0]
+    response, observed = _probe(app, "POST", AUTHORIZE, body=b"subject=fixture-user-002")
+    _assert_transport_rejected(response, observed)
+    assert isinstance(observed["route"], _HttpsAuthRoute)
     for path, method in PROTECTED.items():
         _, observed = _probe(app, method, path)
         route = observed["route"]
@@ -1788,7 +1805,7 @@ def test_mock_authorization_rolls_back_when_handoff_insert_fails(auth_environmen
 
     with monkeypatch.context() as patch:
         patch.setattr(sqlite3, "connect", instrument)
-        failed = request(app, "GET", login["authorization_url"])
+        failed = choose(app, login["authorization_url"])
     assert observed == [clock()]
     assert failed.status_code == 500
     assert "location" not in failed.headers
@@ -1799,7 +1816,7 @@ def test_mock_authorization_rolls_back_when_handoff_insert_fails(auth_environmen
         conn.execute("DROP TRIGGER reject_handoff")
 
     clock.advance(1)
-    retry = request(app, "GET", login["authorization_url"])
+    retry = choose(app, login["authorization_url"])
     assert retry.status_code == 302
     assert retry.headers["location"] == f"platinumtracker://auth/callback?attempt_id={attempt_id}"
     completed, handoffs = login_records(database, state)
@@ -1948,7 +1965,7 @@ def test_authentication_state_and_flows_survive_sequential_restart(tmp_path):
         replay = exchange(app, *used)
         assert replay.status_code == 410 and replay.json() == ATTEMPT_ERROR
         assert len(_auth_rows(db)["app_sessions"]) == 2
-        callback = request(app, "GET", f"{AUTHORIZE}?attempt_id={pending}")
+        callback = choose(app, f"{AUTHORIZE}?attempt_id={pending}")
         assert callback.status_code == 302
         assert callback.headers["location"] == f"platinumtracker://auth/callback?attempt_id={pending}"
         result = exchange(app, *ready)
@@ -2112,7 +2129,7 @@ def test_account_state_mismatch_refuses_authentication(auth_environment, status)
     for result in (
         request(app, "GET", "/api/v1/me", headers=headers),
         request(app, "POST", "/api/v1/auth/logout", headers=headers),
-        request(app, "GET", authorization),
+        choose(app, authorization),
         exchange(app, *handoff),
     ):
         assert result.status_code == 500
@@ -2139,7 +2156,7 @@ def test_generation_invalidates_attempts_without_releasing_states(auth_environme
         generations = dict(conn.execute("SELECT attempt_id, generation FROM login_attempts"))
     assert generations[old[0]] == generations[old_handoff[0]] == 0
     assert generations[during[0]] == 1
-    assert request(app, "GET", during[3]["authorization_url"]).status_code == 410
+    assert choose(app, during[3]["authorization_url"]).status_code == 410
     repo.finalize(lease)
 
     restarted = create_app(Database(db.path), clock)
@@ -2178,7 +2195,7 @@ def test_deletion_between_opportunistic_cleanup_and_auth_write(auth_environment,
     monkeypatch.setattr(AuthRepository, "purge_expired_records", pause_after_purge)
     with ThreadPoolExecutor(1) as pool:
         if step == "authorize":
-            worker = pool.submit(request, app, "GET", authorization)
+            worker = pool.submit(choose, app, authorization)
         else:
             worker = pool.submit(exchange, app, *handoff)
         try:

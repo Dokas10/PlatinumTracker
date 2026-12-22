@@ -32,6 +32,11 @@ class AuthConfig:
 
     @classmethod
     def from_env(cls) -> "AuthConfig":
+        # This build has no real provider. Never fall back from another domain.
+        if os.environ.get("AUTH_MODE", "mock") != "mock" or any(
+            name in os.environ for name in ("STEAM_WEB_API_KEY", "STEAM_API_KEY")
+        ):
+            raise ValueError("This build requires isolated mock configuration")
         origin = os.environ.get("AUTH_BASE_URL")
         hosts = os.environ.get("ALLOWED_HOSTS")
         if not origin or not hosts:
@@ -48,5 +53,5 @@ class AuthConfig:
             raise ValueError("Invalid AUTH_BASE_URL port")
         if host not in allowed:
             raise ValueError("AUTH_BASE_URL hostname is missing from ALLOWED_HOSTS")
-        authority = host if port is None else f"{host}:{port}"
+        authority = host if port in (None, 443) else f"{host}:{port}"
         return cls(f"https://{authority}", allowed)

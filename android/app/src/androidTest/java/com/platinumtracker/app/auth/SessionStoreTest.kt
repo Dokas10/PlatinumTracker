@@ -113,17 +113,18 @@ class SessionStoreTest {
                     val session = stringPreferencesKey("auth.v1.MOCK.SESSION")
                     val attempt = stringPreferencesKey("auth.v1.MOCK.ATTEMPT")
                     if (pass == 0) {
-                        val record = Session(owner, token, now, now.plusSeconds(60)).encode()
+                        val record = Session(owner, token, now, now.plusSeconds(60), "fixture-user-002").encode()
                         store.write(Slot.SESSION, record)
                         val first = data.data.first()[session]
                         store.write(Slot.SESSION, record)
                         assertNotEquals(first, data.data.first()[session])
                         store.write(Slot.ATTEMPT, secret)
                         val raw = file.readBytes().toString(Charsets.ISO_8859_1)
-                        for (value in listOf(token, secret, owner.toString())) assertFalse(raw.contains(value))
+                        for (value in listOf(token, secret, owner.toString(), "fixture-user-002")) assertFalse(raw.contains(value))
                         assertNull(keys.getKey(alias, null).encoded)
                     } else {
                         assertEquals(token, Session.restore(store, now, owner)?.token)
+                        assertEquals("fixture-user-002", Session.restore(store, now, owner)?.subject)
                         assertEquals(secret, store.read(Slot.ATTEMPT))
                         val unavailable = SessionStore(data, PreferenceEnvironment.MOCK) {
                             throw java.security.KeyStoreException("temporary")
@@ -131,6 +132,7 @@ class SessionStoreTest {
                         assertTrue(runCatching { unavailable.read(Slot.SESSION) }.exceptionOrNull()
                             is java.security.KeyStoreException)
                         assertEquals(token, Session.restore(store, now, owner)?.token)
+                        assertEquals("fixture-user-002", Session.restore(store, now, owner)?.subject)
                         val other = SessionStore(data, PreferenceEnvironment.STEAM, key::obtain)
                         assertNull(other.read(Slot.SESSION))
                         data.edit { it[stringPreferencesKey("auth.v1.STEAM.SESSION")] = it[session]!! }
@@ -138,6 +140,7 @@ class SessionStoreTest {
                         data.edit { it[attempt] = it[session]!! }
                         assertNull(store.read(Slot.ATTEMPT))
                         assertEquals(token, Session.restore(store, now, owner)?.token)
+                        assertEquals("fixture-user-002", Session.restore(store, now, owner)?.subject)
                         keys.deleteEntry(alias)
                         assertNull(store.read(Slot.SESSION))
                         assertNull(data.data.first()[session])

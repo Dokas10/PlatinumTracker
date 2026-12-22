@@ -31,6 +31,8 @@ class MockLoginTest {
     private var target = url
     private var exchangeFailure: Failure? = null
     private var transport: java.io.IOException? = null
+    private var subject = LegacySubject
+    private var meSubject = LegacySubject
     private var meOwner = account
     private var meFailure: Failure? = null
     private var outcome = Access.Locked.Deleted
@@ -58,16 +60,55 @@ class MockLoginTest {
             exchanges++
             yield()
             exchangeFailure?.let { throw AuthFailure(it) }
-            return Grant("synthetic", now.plusSeconds(2592000))
+            return Grant("synthetic", now.plusSeconds(2592000), subject)
         }
 
-        override suspend fun me(token: String): UUID {
+        override suspend fun me(token: String, expectedSubject: String): UUID {
             delayMe()
             assertEquals("synthetic", token)
             meFailure?.let { throw AuthFailure(it) }
             transport?.let { throw it }
+            if (expectedSubject != meSubject) throw AuthFailure(Failure.INVALID_RESPONSE)
             return meOwner
         }
+    }
+
+    @Test
+    fun offlineIdentitySurvivesRestartAndRecreationUsesNewUuid() = runTest {
+        val first = signIn(flow())
+        records[Slot.SESSION] = records.getValue(Slot.SESSION).substringBeforeLast('|')
+        transport = java.net.ConnectException()
+        assertEquals(LegacySubject, (flow().resolve(null) as Access.Granted).subject)
+        transport = null
+        subject = "fixture-user-002"
+        meSubject = subject
+        meOwner = UUID.randomUUID()
+        val second = signIn(flow())
+        assertNotEquals(first.account, second.account)
+        transport = java.net.ConnectException()
+        val offline = flow().resolve(null) as Access.Granted
+        assertTrue(offline.offline)
+        assertEquals(second.account, offline.account)
+        assertEquals(subject, offline.subject)
+        transport = null
+        meOwner = UUID.randomUUID()
+        assertEquals(Access.Locked.Invalid, flow().resolve(null))
+        val recreated = signIn(flow())
+        assertNotEquals(second.account, recreated.account)
+        assertEquals(meOwner, recreated.account.uuid)
+        assertNull(Session.restore(storage, now, second.account.uuid))
+    }
+
+    @Test
+    fun inconsistentSubjectCannotEstablishOrRestoreSession() = runTest {
+        meSubject = "fixture-user-002"
+        assertTrue(runCatching { signIn(flow()) }.exceptionOrNull() is AuthFailure)
+        assertNull(records[Slot.SESSION])
+        subject = meSubject
+        signIn(flow())
+        meSubject = LegacySubject
+        assertEquals(Access.Locked.Invalid, flow().resolve(null))
+        assertNull(records[Slot.SESSION])
     }
 
     private fun flow() = MockLogin(api, storage) { now }
