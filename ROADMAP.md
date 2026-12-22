@@ -65,6 +65,9 @@ Apply the design system incrementally from the first Android implementation.
 
 ### Phase 1C — Android mock authentication (T03, T06, M42-07)
 
+- **1C.1–1C.2** — Encrypted session storage, persistent PKCE, browser callback and UUID validation via `GET /api/v1/me` (D56–D58). Mock transport is debug-only.
+- **1C.3** — Implemented locally. AuthGate protects startup, resume and navigation. Debug supports browser mock login and verified Profile identity. Release remains locked without an approved provider.
+- **1C.4** — Implemented locally. Profile logout and deletion use the mock HTTPS endpoints. D60 distinguishes revocation, rollback, incomplete deletion and uncertain outcomes. Only confirmed local cleanup resumes automatically. Server reconciliation remains explicit.
 - Use the authenticated mock browser flow with static four-game disclosure. Keep optional onboarding separate from access control.
 - Specify session validation and local cleanup before implementation. Test callback interception, restoration, logout and M3 failure paths.
 

@@ -40,37 +40,6 @@ internal fun DemoChoice(label: String, chosen: Boolean, gameTab: Boolean = false
     }
 }
 
-// Original geometric landscape. Decorative only, with no external assets.
-@Composable
-internal fun DemoVista(modifier: Modifier) {
-    val accent = LocalGameAccents.current
-    val base = MaterialTheme.colorScheme.surface
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val star = Offset(w * .68f, h * .44f)
-        drawRect(Brush.radialGradient(listOf(accent.detail, accent.primary, base), star, w * .67f))
-        drawCircle(accent.detail, h * .29f, star)
-        repeat(3) { drawCircle(base.copy(alpha = .4f), h * (.31f + it * .055f), star, style = androidx.compose.ui.graphics.drawscope.Stroke(h * .006f)) }
-        repeat(34) { i ->
-            drawCircle(accent.onPrimary, h * .006f, Offset(w * ((i * 43) % 97) / 97, h * ((i * 17) % 41) / 70))
-        }
-        listOf(
-            listOf(.34f, .52f, .22f, .57f, .31f, .62f, .48f, .69f, .4f),
-            listOf(.64f, .39f, .72f, .54f, .79f, .73f, .59f, .82f, .56f),
-            listOf(.55f, .69f, .58f, .83f, .76f, .9f, .78f, .67f, .49f),
-        ).forEachIndexed { index, heights ->
-            val ridge = Path().apply {
-                moveTo(0f, h)
-                heights.forEachIndexed { i, y -> lineTo(w * i / heights.lastIndex, h * y) }
-                lineTo(w, h)
-                close()
-            }
-            drawPath(ridge, base.copy(alpha = .35f + .3f * index))
-        }
-    }
-}
-
 @Composable
 internal fun DemoActions(item: DemoGame, journey: DemoJourney, offline: Boolean, update: (DemoJourney) -> Unit) {
     val state = journey.tracked[item] ?: Membership.Untracked

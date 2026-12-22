@@ -41,6 +41,15 @@ Authentication is mandatory before first-launch access to any application functi
 
 **Validation gate:** Phase 1 uses mocked authentication only. Android validates and handles the allowlisted custom-scheme callback as a non-authorizing delivery of `attempt_id` (or a bare callback), then completes authentication through the backend session-exchange endpoint over verified HTTPS. No live OpenID validation, external-account connection, or API-key creation is authorized. Successful validation and separate human approval are prerequisites to real provider integration.
 
+## Android session and mock login (D56–D59)
+
+- **D56 — Protected session.** Use Preferences DataStore outside backup and device transfer, AES-GCM with fresh IVs and a non-exportable Android Keystore key. Authenticate environment and record purpose. Keep the owner UUID inside the authenticated session. Reject mismatched owners. Missing keys or unreadable records cannot grant access. Recover through fresh authentication, without inferring account deletion.
+- **D57 — Attempt restoration.** Persist the pending reference and verifier encrypted before launching the external browser. Accept only the fixed bare callback with a pending attempt or its exact matching reference. Never infer identity from an intent. Serialize exchange and let the backend decide attempt expiry. Discard the attempt after exchange or 410. A 410 requires a new attempt and preserves an existing session.
+- **D58 — Identity binding.** Exchange does not return the owner UUID. Validate the new bearer through GET /api/v1/me before committing a session. Require a consistent mock identity and canonical internal UUID. A failed or unavailable validation cannot establish a new session. Never substitute the mock subject or SteamID for the UUID.
+- **D59 — Session validity.** Reuse the absolute server expiry, with no refresh. A local record cannot establish validity before its recorded validation time or at or after expiry. Only previously validated sessions qualify for T06 offline access. Online validation remains authoritative. At startup and resume, keep navigation locked during validation. Only connectivity failures allow eligible offline access. TLS failures and server errors keep the gate closed. While active, enforce the deadline using wall and elapsed time so a clock rollback cannot extend access.
+
+The debug implementation has a single pending login and a single current mock session. A bare callback arriving before authorization can cause a 410 and require a restart. It cannot provide a verifier or select an account. No real provider binding is implied.
+
 ## Approved M2 trust boundaries (Decisions 32–33 and 39–41)
 
 Build the mock authorization URL from `AUTH_BASE_URL` alone. Never derive its authority from request metadata, including Host or forwarded headers. Keep the existing non-authorizing attempt reference. Require both settings at startup before opening the database. The local launcher supplies the pair only when neither is set.

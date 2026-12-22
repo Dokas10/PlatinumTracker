@@ -1,5 +1,7 @@
 package com.platinumtracker.app.ui.preview
 
+import com.platinumtracker.app.ui.auth.*
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,7 +16,6 @@ import com.platinumtracker.app.core.preferences.ThemeMode
 import com.platinumtracker.app.ui.components.*
 import com.platinumtracker.app.ui.theme.*
 
-internal enum class Destination { Home, Library, Tracking, Profile }
 private enum class Sample { Ready, Loading, Empty, Error, Offline, SignedOut }
 
 @Preview(widthDp = 390, heightDp = 844, showSystemUi = true)
@@ -51,7 +52,7 @@ fun DemoShellPreview() {
     }
 
     PlatinumTrackerTheme(displayMode, game?.appId) {
-        DemoSystemBars(displayMode)
+        SystemBars(displayMode)
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
                 Row(
@@ -154,7 +155,7 @@ fun DemoShellPreview() {
                     }
                 }
                 if (sample != Sample.SignedOut) {
-                    DemoNavigation(page) { dest ->
+                    AppNavigation(page) { dest ->
                         selected = null
                         page = dest
                         if (!offline) sample = Sample.Ready

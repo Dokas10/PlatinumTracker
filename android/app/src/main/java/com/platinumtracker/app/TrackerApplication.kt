@@ -1,6 +1,10 @@
 package com.platinumtracker.app
 
 import android.app.Application
+import com.platinumtracker.app.auth.AuthViewModel
+import com.platinumtracker.app.auth.platformAuth
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.platinumtracker.app.core.preferences.PreferencesModule
 import com.platinumtracker.app.settings.ui.ThemePreferenceViewModelFactory
 import com.platinumtracker.app.core.database.DatabaseModule
@@ -14,6 +18,8 @@ import com.platinumtracker.app.achievements.ui.AchievementCatalogViewModelFactor
 
 class TrackerApplication : Application() {
     private val preferences by lazy { PreferencesModule(this) }
+    private val auth by lazy { platformAuth(this, preferences) }
+    internal val authFactory by lazy { viewModelFactory { initializer { AuthViewModel(auth, preferences) } } }
     val themePreferenceViewModelFactory by lazy { ThemePreferenceViewModelFactory(preferences) }
 
     val homeViewModelFactory: HomeViewModelFactory by lazy {

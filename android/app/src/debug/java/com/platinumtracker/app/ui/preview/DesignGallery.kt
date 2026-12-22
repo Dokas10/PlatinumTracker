@@ -1,5 +1,7 @@
 package com.platinumtracker.app.ui.preview
 
+import com.platinumtracker.app.ui.auth.*
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -52,7 +54,7 @@ private fun DesignGallery(initial: ThemeMode) {
     var recovered by remember { mutableStateOf(false) }
     val (id, name) = palettes[index]
     PlatinumTrackerTheme(mode, id) {
-        DemoSystemBars(mode)
+        SystemBars(mode)
         val style = LocalGameAccents.current
         Surface(
             Modifier.fillMaxSize(),

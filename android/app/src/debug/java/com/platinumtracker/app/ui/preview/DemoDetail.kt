@@ -1,5 +1,7 @@
 package com.platinumtracker.app.ui.preview
 
+import com.platinumtracker.app.ui.auth.*
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
