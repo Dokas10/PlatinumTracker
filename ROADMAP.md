@@ -85,6 +85,12 @@ Run independent, separately authorized experiments (M42-02, M42-04–06, M42-08)
 - B — Validate key eligibility, terms, registration, accounting window, visibility and base plus DLC evidence.
 - C — Measure sequential performance within the existing budget and simulate quota failures locally.
 
+**BC.0 — [D92–D98 approved](docs/steam-bc-synthetic.md).** Independent offline preparation only.
+- BC.0.1 — Synthetic evidence, ownership, privacy, canonical sets and DLC tests implemented in the isolated lab.
+- BC.0.2 — Offline quota simulation implemented and tested with temporary SQLite, competing workers, process restart, rollback and partial outcomes. The real accounting window remains unverified.
+- BC.0.3 — Sequential offline scenarios implemented and tested for cold and warm caches, 30s deadlines, retries, quota, priority, UUID concurrency, replay and deletion. No live performance evidence.
+- B and C require separate authorization, privacy controls and experiment-specific cleanup margins. Synthetic results cannot satisfy live validation.
+
 **Integration gate:** Require all three evidence records and separate authorization. Integrate the real adapter with isolated environments, persistent global quota accounting including retries, and shutdown tests preserving logout and deletion before full Phase 2.
 
 ## D78 — Phase 2A: Synthetic Library foundation
