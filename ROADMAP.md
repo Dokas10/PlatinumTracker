@@ -87,6 +87,13 @@ Run independent, separately authorized experiments (M42-02, M42-04–06, M42-08)
 
 **Integration gate:** Require all three evidence records and separate authorization. Integrate the real adapter with isolated environments, persistent global quota accounting including retries, and shutdown tests preserving logout and deletion before full Phase 2.
 
+## Private experimental infrastructure — planning only
+
+[D99–D104 and INF transition criteria](docs/private-experimental-infrastructure.md) record approved architecture direction. No operational work is authorized.
+- INF.0 feasibility → INF.1 synthetic ARM qualification → INF.2 isolated infrastructure → INF.3 recovery rehearsal → INF.4 owner-only launch decision.
+- The Product Owner approved temporary D101 strategy A exclusively for their own private experimental use and explicitly accepted possible irreversible loss of all personal data with no personal RPO or RTO guarantee. Exclude personal data from backups, automatic snapshots and recovery artifacts.
+- Wider participation requires prior qualification and approval of candidate C. Security, privacy, A/B/C and separate integration approvals remain mandatory.
+
 ## D78 — Phase 2A: Synthetic Library foundation
 
 **2A.1–2A.5 implemented and tested locally.** Later milestones require separate authorization. The Library work below may precede completion of experiments A, B and C. Use only authenticated mock sessions and deterministic synthetic libraries. Keep the worktree, runtime environment, databases, emulator data and build artifacts independent of A.2 and the agent configuration worktree. Never read or reuse private experiment state.
