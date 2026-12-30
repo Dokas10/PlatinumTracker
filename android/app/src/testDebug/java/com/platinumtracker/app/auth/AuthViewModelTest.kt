@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.emptyPreferences
 import com.platinumtracker.app.core.preferences.PreferenceAccount
 import com.platinumtracker.app.core.preferences.PreferenceEnvironment
 import com.platinumtracker.app.core.preferences.PreferencesModule
+import com.platinumtracker.app.library.LibraryState
+import com.platinumtracker.app.library.LibraryStatus
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -55,6 +57,34 @@ class AuthViewModelTest {
         }
 
         override suspend fun begin(open: suspend (String) -> Unit) = error("unexpected")
+    }
+
+    @Test
+    fun libraryIsHiddenOnLockAndUnauthorizedEndsAccess() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            persisted = session
+            val prefs = PreferencesModule(backgroundScope) { store }
+            var status = LibraryStatus.Empty
+            val backend = object : AuthBackend by server {
+                override val loadLibrary: suspend (Access.Granted) -> LibraryState = { LibraryState(status) }
+            }
+            val vm = AuthViewModel(backend, prefs, dispatcher, { start }, { currentTime })
+            vm.resume()
+            runCurrent()
+            assertEquals(LibraryStatus.Empty, vm.library.value.status)
+            vm.lock()
+            assertEquals(LibraryStatus.Locked, vm.library.value.status)
+            status = LibraryStatus.Invalid
+            vm.resume()
+            runCurrent()
+            assertEquals(Access.Locked.Invalid, vm.access.value)
+            assertEquals(LibraryStatus.Locked, vm.library.value.status)
+            assertEquals(0, store.data.subscriptionCount.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

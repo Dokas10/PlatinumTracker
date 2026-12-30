@@ -87,6 +87,88 @@ Run independent, separately authorized experiments (M42-02, M42-04–06, M42-08)
 
 **Integration gate:** Require all three evidence records and separate authorization. Integrate the real adapter with isolated environments, persistent global quota accounting including retries, and shutdown tests preserving logout and deletion before full Phase 2.
 
+## D78 — Phase 2A: Synthetic Library foundation
+
+**2A.1–2A.5 implemented and tested locally.** Later milestones require separate authorization. The Library work below may precede completion of experiments A, B and C. Use only authenticated mock sessions and deterministic synthetic libraries. Keep the worktree, runtime environment, databases, emulator data and build artifacts independent of A.2 and the agent configuration worktree. Never read or reuse private experiment state.
+
+| Milestone | Deliverable | Acceptance evidence |
+|---|---|---|
+| 2A.1 | Synthetic Library fixtures for the existing mock identities | Repeatable account isolation and scenario tests described below |
+| 2A.2 | Account-scoped SQLite snapshots and authenticated `GET /api/v1/library` under ADR-005 | Page a large fixture without gaps or duplicates. On replacement, verify `409 snapshot_changed` and restart the read with the current ID. No provider calls. |
+| 2A.3 | Retrofit, repository, ViewModel and Room cache | On the emulator, verify snapshot identity across pages, restart, offline access under T06 and account switching without cross-account display. |
+| 2A.4 | Compose Library using the approved design system, search, filters and responsive grid | Check both themes and large lists. Display unsupported entries as `Not yet supported` without tracking or guide actions. |
+| 2A.5 | Loading, empty, private, unavailable, error and stale states | Preserve the last successful snapshot on refresh failure. Verify first failure without a snapshot, recovery and account-scoped cleanup after confirmed deletion. |
+
+### 2A.1 acceptance criteria
+
+- For the same mock subject and scenario, repeated loads and process restarts yield identical game IDs, titles, support classifications and ordering. Each game appears once per library.
+- Exercise separate scenarios with the two existing mock identities. Include a successful empty library (`[]`), a library large enough to span multiple pages and two non-empty libraries sharing some games with at least one exclusive game each. Distinguish an empty result from unavailable data or no successful snapshot.
+- Resolve the account from the validated mock session. Scope user state by internal UUID. Test alternating and concurrent access, rejection of invalid sessions and recreation with a new UUID. Shared game IDs must not expose another account's membership or restore deleted state.
+- Keep synthetic provenance explicit in fixtures and demonstrations. Preserve `identity_source: "mock"` and `steamid64: null`. The public four-game catalog determines support only. Fixture membership supplies no evidence of Steam ownership, achievements or completion. Verify zero external requests.
+
+### 2A.1 implementation and verification
+
+The [synthetic Library service](backend/app/services/synthetic_library.py) validates the session on every load. The mock subject selects a fixed template and the authenticated internal UUID scopes the immutable result. Recreating an account yields the same template under a new UUID. No per-user Library state is stored or restored.
+
+| Internal scenario | fixture-user-001 | fixture-user-002 |
+|---|---|---|
+| SMALL (default) | Portal 2, Hades and two synthetic titles | Portal 2, Stardew Valley, Terraria and two synthetic titles |
+| EMPTY | Available, zero entries | Available, zero entries |
+| LARGE | 516 entries | 517 entries |
+
+Both small libraries share Portal 2 and one synthetic title. LARGE adds the same 512 unsupported titles to each small library. Numeric identifiers in the 9,000,000 range are local fixture keys only. The internal scenario selector is never an identity selector. Every result explicitly identifies its synthetic source. No provider ownership, snapshot, API, Tracking or synchronization behavior is implied.
+
+Run `python -m pytest -q tests/test_synthetic_library.py tests/test_multi_identity.py tests/test_game_catalog.py` from `backend`. The [fixture tests](backend/tests/test_synthetic_library.py) use disposable authentication databases, fresh Python processes and concurrent session reads.
+
+### 2A.2 implementation and verification
+
+[D79–D85](docs/decisions/ADR-005-api-contract.md#d79d85--phase-2a-mock-contract) and [ADR-006](docs/decisions/ADR-006-persistence-provenance.md#d83d85--synthetic-library-persistence) govern the synthetic snapshot store. Successful mock login seeds SMALL only when missing. EMPTY and LARGE are available through internal fixture materialization for tests. The authenticated read-only endpoint pages 50 entries by default, up to 100. Initial absence, failed initialization and successful empty results remain distinct. A failed initialization preserves the session and waits for another login.
+
+Run `python -m pytest -q tests/test_library.py` from `backend` for migration, restart, provenance, pagination, concurrent reads and writes, cross-account isolation, rollback and deletion recovery. No Android client, public write endpoint, Tracking change, sync trigger or provider integration is included.
+
+### 2A.3 Android Library validation
+
+[D86](docs/decisions/ADR-003-auth-session.md#d86--durable-android-logout-approved) hardens local logout and distinguishes incomplete cleanup from uncertain invalidation. Regression coverage includes interrupted cleanup, offline restart, credential key failures and callbacks. Independent review accepted the fixes for DataStore corruption and consecutive cleanup failures.
+
+The debug Retrofit repository exposes synthetic Library state through AuthViewModel and StateFlow. A snapshot conflict discards all staged pages and permits one fresh read against the reported snapshot. A second conflict or a failed read leaves the last valid cache intact.
+
+Unit tests cover 517 entries, interrupted reads, 401, concurrent logout and account changes. Isolated emulator tests use synthetic page responses with real Room and Android Keystore to verify migration, rollback, database reopening and offline account isolation. These tests do not establish live network interoperability.
+
+### 2A.4 Compose Library
+
+The authenticated Library observes the current account's snapshot. Search and All / Supported filters operate on the full alphabetical list. The adaptive grid uses stable app IDs and decorative illustrations. Tracked remains disabled. Detail pages expose only synthetic metadata and support status. Supported titles open on Journey without fabricated progress. Unsupported titles have no journey, tracking or guide controls.
+
+For visual checks, run `LibraryUiTest.browseSyntheticLibraries` on a dedicated offline emulator with the Debug and AndroidTest APKs. The test supplies synthetic states directly to AuthGate for 4, 0 and 517 games. Add the instrumentation argument `inspect` with `DARK`, `LIGHT` or `SYSTEM` to interact with the large list for two minutes. This exercise does not require the backend or validate a network exchange.
+
+### 2A.5 Library state and lifecycle validation
+
+Only a successful snapshot with zero entries counts as empty. A missing snapshot, private or unavailable result, changed snapshot, invalid page, unreadable cache and offline access have distinct messages. Keep the latest valid copy visible with its UTC timestamp, including the previous refresh failure when a later read fails. Reject regressing metadata and stale-to-fresh transitions on an unchanged ID. No automatic refresh or retry is introduced.
+
+Directed checks passed locally (26 Python, 38 Android unit and 9 instrumented tests, Debug and Release builds). Private and stale responses use ADR-005 test inputs only. The mock API still follows D79–D85. Independent review accepted the fixes for metadata rollback and missing refresh information.
+
+The opt-in Android test uses a disposable TLS trust root in an isolated Debug build. From `backend`, run `python -B -m tests.library_https_fixture <leaf.pem> <key.pem>` with a disposable certificate valid for IP 127.0.0.1. Reverse TCP port 18453 on the isolated emulator only and run `LibraryHttpsTest` with `libraryHttps=true`. The process binds only to loopback, uses temporary SQLite and selects the existing large scenario. Remove the reverse mapping and stop the process after the run. Never use an existing account database or production credentials.
+
+The test submits mock selection programmatically and exercises the callback exchange, /me, six-page HTTPS reads for both accounts (516 and 517 entries), logout and deletion through FastAPI. It interrupts the second response client-side, reopens Room and DataStore and simulates a connectivity failure at /me. This covers storage reopening, not an OS process kill or interactive browser sign-in.
+
+### Phase 2A consolidated validation
+
+The Product Owner confirmed final visual acceptance and manual TalkBack validation and authorized publication. Integration into master requires separate approval. Independent QA accepted the Room v1 to v2 migration checks and the protection against older or conflicting refresh metadata across snapshot IDs.
+
+Debug and Release builds passed, along with 85 Android unit tests and 12 instrumented tests. The full backend suites used the same Python 3.14 environment, branch measurement and official coverage checker. Both passed all three gates.
+
+| Revision | Backend tests passed | Lines | Branches | Combined |
+|---|---:|---:|---:|---:|
+| master `7a71d70` | 307 | 97.73% | 95.24% | 97.29% |
+| Phase 2A | 333 | 98.26% | 95.90% | 97.84% |
+
+A separate disposable process-death test recovered 516 games offline, then interrupted logout after the durable marker but before cache deletion. The next process completed cleanup and stayed signed out. Under D86, process death before any durable barrier succeeds can still leave an unexpired session recoverable offline.
+
+Scrolling 517 games in a software-rendered Debug emulator produced 87 janky frames out of 252 (34.52%), with median frame time 38 ms and p95 61 ms. Physical-device performance remains unverified. M42-08 still gates real integration.
+
+### Dependencies outside 2A
+
+M42-08 remains binding. Full Phase 2 requires A/B/C evidence, separate integration approval and the integration gate above. Defer real authentication, Library import, key and quota handling, provider performance and visibility assumptions, DLC evidence and live synchronization. Keep functional Tracking outside 2A until the remaining reactivation and synchronization contracts are resolved. Synthetic results cannot satisfy live acceptance.
+
 ## Phase 2 — Library and Tracking (T01, M42-06)
 **Goal:** display the accessible Steam Library and manage Tracking.
 - Wire Home, Library, Tracking and Profile with manual dependency injection. Use T07 Home priorities and test pin retention during pause/archive and clearing on removal.

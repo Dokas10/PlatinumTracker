@@ -114,7 +114,9 @@ internal class MockServer(private val api: MockApi = createApi()) : AuthServer {
     }
 
     companion object {
-        private fun createApi(): MockApi {
+        private fun createApi(): MockApi = retrofit().create(MockApi::class.java)
+
+        fun retrofit(): Retrofit {
             val client = OkHttpClient.Builder()
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
                 // OkHttp can otherwise repeat a 503 with Retry-After: 0.
@@ -125,7 +127,7 @@ internal class MockServer(private val api: MockApi = createApi()) : AuthServer {
                 }
                 .callTimeout(20, TimeUnit.SECONDS).build()
             return Retrofit.Builder().baseUrl(MockOrigin).client(client)
-                .addConverterFactory(GsonConverterFactory.create()).build().create(MockApi::class.java)
+                .addConverterFactory(GsonConverterFactory.create()).build()
         }
     }
 }

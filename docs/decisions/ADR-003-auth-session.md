@@ -43,6 +43,18 @@ Authentication is mandatory before first-launch access to any application functi
 
 **Validation gate:** Phase 1 uses mocked authentication only. Android validates and handles the allowlisted custom-scheme callback as a non-authorizing delivery of `attempt_id` (or a bare callback), then completes authentication through the backend session-exchange endpoint over verified HTTPS. No live OpenID validation, external-account connection, or API-key creation is authorized. Successful validation and separate human approval are prerequisites to real provider integration.
 
+## D86 — Durable Android logout (approved)
+
+Lock navigation immediately. Serialize logout with session recovery, callback exchange and Library access. Replace both credentials in one DataStore edit with an encrypted cleanup marker scoped to the environment and original UUID. Protect the marker with its own Keystore key. Never derive the owner from a callback. Retry cleanup before granting access or accepting a callback. An unreadable marker blocks access. Remove it only after durable invalidation and mandatory cache cleanup succeed.
+
+If marking fails, try atomic credential removal. If that fails, independently revoke both credential keys and verify their absence. Keep the process locked until reconciliation. Attempt remote revocation when possible. It cannot prove local cleanup.
+
+- **Confirmed** requires durable invalidation and completed local cleanup. Distinguish device-only logout from confirmed server revocation.
+- **Incomplete** means credentials are durably invalidated but cleanup or marker removal is unconfirmed. Retry idempotently for the original account.
+- **Indeterminate** means invalidation could not be established. Never report success. Retry before closing the app.
+
+If the process dies before a durable barrier exists, an unexpired surviving session may resume offline under T06 or a surviving attempt may still be exchangeable. A memory-only lock cannot survive process death. If no marker can be stored, failed cache cleanup may leave encrypted blocks without durable retry. Do not infer deletion or erase preferences or protected pending operations. D56–D60 and M42-07 continue to apply.
+
 ## Android session and mock login (D56–D59)
 
 - **D56 — Protected session.** Use Preferences DataStore outside backup and device transfer, AES-GCM with fresh IVs and a non-exportable Android Keystore key. Authenticate environment and record purpose. Keep the owner UUID inside the authenticated session. Reject mismatched owners. Missing keys or unreadable records cannot grant access. Recover through fresh authentication, without inferring account deletion.

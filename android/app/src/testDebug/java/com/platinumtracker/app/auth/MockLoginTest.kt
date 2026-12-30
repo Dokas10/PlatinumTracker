@@ -20,6 +20,14 @@ class MockLoginTest {
     private var now = Instant.parse("2026-01-01T00:00:00Z")
     private val records = mutableMapOf<Slot, String>()
     private val storage = object : SecretStore {
+        override suspend fun markLogout(owner: UUID) {
+            records[Slot.LOGOUT] = owner.toString()
+            eraseCredentials()
+        }
+        override suspend fun eraseCredentials() {
+            records.remove(Slot.SESSION)
+            records.remove(Slot.ATTEMPT)
+        }
         override suspend fun read(slot: Slot) = records[slot]
         override suspend fun write(slot: Slot, value: String?) {
             if (value == null) records.remove(slot) else records[slot] = value
@@ -70,6 +78,77 @@ class MockLoginTest {
             transport?.let { throw it }
             if (expectedSubject != meSubject) throw AuthFailure(Failure.INVALID_RESPONSE)
             return meOwner
+        }
+    }
+
+    @Test
+    fun offlineLogoutSurvivesProcessDeathBetweenMarkerAndCacheClear() = runTest {
+        signIn(flow())
+        transport = java.net.ConnectException()
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val old = MockLogin(api, storage, {}, {
+            entered.complete(Unit)
+            resume.await()
+            throw java.io.IOException()
+        }) { now }
+        val grant = old.resolve(null) as Access.Granted
+        val logout = async { old.end(grant, false) }
+        entered.await()
+        assertEquals(mapOf(Slot.LOGOUT to account.toString()), records)
+        resume.complete(Unit)
+        assertEquals(Access.Locked.LogoutIncomplete, logout.await())
+        val cleaned = mutableListOf<UUID>()
+        val restarted = MockLogin(api, storage, {}, { cleaned.add(it.uuid) }) { now }
+        assertEquals(Access.Locked.LocalLogout, restarted.resolve(callback))
+        assertEquals(listOf(account), cleaned)
+        assertEquals(Access.Locked.SignedOut, restarted.resolve(null))
+        assertTrue(records.isEmpty())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun combinedFailuresFenceCallbacksAndRetryBothKeysIndependently() = runTest {
+        for (failed in listOf(setOf(Slot.SESSION), setOf(Slot.ATTEMPT),
+                setOf(Slot.ATTEMPT, Slot.SESSION), emptySet())) {
+            var broken = false
+            val attempted = mutableListOf<Slot>()
+            val faults = object : SecretStore {
+                override suspend fun read(slot: Slot) = storage.read(slot)
+                override suspend fun write(slot: Slot, value: String?) {
+                    if (broken) throw java.io.IOException()
+                    storage.write(slot, value)
+                }
+                override suspend fun markLogout(owner: UUID) {
+                    if (broken) throw java.io.IOException()
+                    storage.markLogout(owner)
+                }
+                override suspend fun eraseCredentials() = throw java.io.IOException()
+                private fun revoke(slot: Slot) {
+                    attempted.add(slot)
+                    if (slot in failed) throw java.security.KeyStoreException()
+                    records.remove(slot)
+                }
+                override fun revokeSessionKey() = revoke(Slot.SESSION)
+                override fun revokeAttemptKey() = revoke(Slot.ATTEMPT)
+            }
+            val auth = MockLogin(api, faults, {}, { if (broken) throw java.io.IOException() }) { now }
+            val grant = signIn(auth)
+            auth.begin {}
+            val before = exchanges
+            broken = true
+            val expected = if (failed.isEmpty()) Access.Locked.LogoutIncomplete else Access.Locked.LogoutUnknown
+            assertEquals(expected, auth.end(grant, false))
+            assertEquals(listOf(Slot.SESSION, Slot.ATTEMPT), attempted)
+            assertEquals(failed, records.keys)
+            assertEquals(expected, auth.resolve(callback))
+            assertNull(auth.complete(callback))
+            assertTrue(runCatching { auth.begin {} }.isFailure)
+            assertEquals(before, exchanges)
+            broken = false
+            assertEquals(Access.Locked.LocalLogout, auth.resolve(callback))
+            assertTrue(records.isEmpty())
+            assertEquals(Access.Locked.SignedOut, flow().resolve(null))
         }
     }
 
@@ -143,9 +222,9 @@ class MockLoginTest {
                     if (broken && failRead) throw java.io.IOException()
                     return storage.read(slot)
                 }
-                override suspend fun clearLogin() {
-                    storage.clearLogin()
-                    if (!failRead) throw java.io.IOException()
+                override suspend fun write(slot: Slot, value: String?) {
+                    if (!failRead && slot == Slot.LOGOUT && value == null) throw java.io.IOException()
+                    storage.write(slot, value)
                 }
             }
             val auth = MockLogin(api, failing) { now }
@@ -154,8 +233,9 @@ class MockLoginTest {
             broken = true
             val result = runCatching { auth.end(grant, false) }
             if (failRead) assertEquals(Access.Locked.LocalLogout, result.getOrThrow())
-            else assertTrue(result.isFailure)
+            else assertEquals(Access.Locked.LogoutIncomplete, result.getOrThrow())
             transport = java.net.ConnectException()
+            if (!failRead) assertEquals(Access.Locked.LocalLogout, flow().resolve(callback))
             assertEquals(Access.Locked.SignedOut, flow().resolve(callback))
             transport = null
         }

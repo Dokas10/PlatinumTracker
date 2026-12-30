@@ -16,6 +16,22 @@ Curate English guides with traceable sources, last review, version, known limita
 
 ## Decision
 
+### Android implementation of D78–D85 (2A.3)
+
+Room schema 2 retains the health table and adds encrypted Library blocks scoped by environment and account UUID. Android Keystore protects the AES-GCM keys. The repository validates the entire synthetic snapshot before replacing all blocks in one transaction. Offline recovery requires the original valid session under T06.
+
+Each page request shares the session lock with logout and deletion. Logout can wait for one in-flight request. [D86](ADR-003-auth-session.md#d86--durable-android-logout-approved) isolates the encrypted recovery marker from credential key revocation. Retry cache key removal and Room deletion for the marked environment and UUID only. A 401 closes access without inferring deletion.
+
+### D83–D85 — Synthetic Library persistence
+
+Migration `0005_synthetic_library` adds a nullable login trigger time to the account and two tables. Pre-upgrade accounts have no trigger. D83 records the trigger with the existing successful mock login transaction. The Library write runs separately after commit. If the write fails, D85 needs no second write to distinguish failure from initial absence. An existing snapshot's own timestamp always takes precedence.
+
+Concurrency limitation: an already authenticated reader can briefly see `failed` between the login commit and the first snapshot commit. This reports the absence of a committed result for the recorded trigger. It does not invalidate the session or start a retry. The next read after commit returns the complete snapshot.
+
+Under D84, validate the active mock session, UUID and deletion state under the same SQLite write lock as the idempotency check and replacement. Replace the single snapshot and all entries atomically. Use a composite owner/snapshot foreign key and unique per-entry random cursor handles. D80 reads authenticate and page within one read-only transaction. No GET creates a snapshot. The final deletion transaction cascades from the user to the snapshot and entries, including cursor handles. If it rolls back, the disabled account stays inaccessible and existing deletion recovery retries the whole operation. Delayed writes cannot recreate a deleted UUID or target a new one.
+
+### General storage rules
+
 Use Room on Android and SQLite for the local backend. Use stable identifiers, UTC timestamps, explicit versioned migrations, and relational records; avoid database-specific behavior that blocks later PostgreSQL use. Do not provision a hosted database for the MVP. Persist `steam_achievement_state`, `manual_achievement_state`, and `guide_step_progress` independently as three distinct user-state concepts.
 
 Guide content is versioned; each claim links to evidence, and each source records author/publisher, URL, access date, attribution, rights basis/license or permission evidence, allowed uses, and review date. Factual verification and rights clearance are independent.

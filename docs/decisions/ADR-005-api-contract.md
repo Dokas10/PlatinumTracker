@@ -28,7 +28,7 @@ Do not use the generic term `manual_state` when referring to these distinct conc
 
 **Phase 1C implementation.** Before DELETE, Android removes the pending login attempt and records an encrypted interruption marker with the original session. Ambiguous transport failures, the two uncertain responses and generic server errors block access, callbacks and further requests for deletion. There is no client reconciliation endpoint. Preserve the session for explicit reconciliation without treating it as proof of access. A confirmed rollback requires session verification and fresh confirmation. After 204, a temporary UUID-only cleanup record allows idempotent preference erasure across restarts without repeating DELETE. Remove the record on completion. Mock M3 does not emit 202.
 
-Logout removes both auth entries in one DataStore edit before attempting remote revocation. Independent Keystore revocation protects against failed local writes. A previous interrupted session check cannot grant offline access until validated online. No personal cache or guide outbox exists in Phase 1C. Apply the corresponding D60 cleanup and preservation rules when those stores are introduced.
+Android applies [D86](ADR-003-auth-session.md#d86--durable-android-logout-approved) to local credential invalidation and Library cleanup. The three local outcomes do not change HTTP contracts. A previous interrupted session check cannot grant offline access until validated online. Preserve protected pending operations under D60.
 
 `POST /api/v1/auth/steam/login`
 
@@ -197,6 +197,20 @@ Measure due-operation claim delay from `next_attempt_at_ms` or, for expired leas
 The Android MVP requires an authenticated app session before first-launch access to any application functionality, including Library and Tracking; guest mode and guest fallback are not supported. Phase 1 must use mocked authentication only. This app-access requirement does not authorize live Steam/OpenID requests or external account connections. Existing public catalog API route semantics are unchanged by this gate; the Android app must not expose their functionality before authentication.
 
 ## Complete accessible Library
+
+### D79–D85 — Phase 2A mock contract
+
+The following refinements apply to D78 synthetic libraries. They preserve the authentication payloads and the M42-08 gate for real integration.
+
+- **D79 — Initial absence.** Before the first attempt, return HTTP 200 with null `data_status`, `items`, `snapshot_id`, `synced_at`, `snapshot_is_stale`, `next_cursor` and `last_refresh`. A successful empty snapshot has `items: []`, an ID and `data_status: "available"`.
+- **D80 — Pagination.** Order by ascending `app_id`. Default to 50 entries, with a maximum of 100. Pass the current `snapshot_id` alongside the opaque `cursor` on subsequent requests. A server-generated, high-entropy handle resolves only within that UUID and snapshot. Never derive an offset from client input. The final page has a null `next_cursor`.
+- **D81 — Errors.** Use the standard envelope with HTTP 400 `invalid_limit` for invalid sizes or HTTP 400 `invalid_cursor` for invalid handles, including a cursor without a snapshot ID. If the requested ID differs from the caller's current snapshot, return HTTP 409 `snapshot_changed` with `error.current_snapshot_id` from that caller only, before looking up the cursor. Discard the cursor and restart GET with that ID. Do not disclose whether a supplied ID exists elsewhere.
+- **D82 — Provenance.** All successful mock Library reads include top-level `data_source: "synthetic"`, even without a snapshot. Fixtures use zero synthetic playtime and null artwork and last-played fields. These entries are not Steam ownership evidence.
+- **D83 — Login.** After a successful mock exchange commits, initialize the missing snapshot once per account. Existing snapshots, including empty ones, retain their ID, contents and timestamp. GET never initializes, retries, refreshes or contacts a provider.
+- **D84 — Replacement.** Keep only the account's current snapshot. See [ADR-006](ADR-006-persistence-provenance.md#d83d85--synthetic-library-persistence) for write and deletion guarantees.
+- **D85 — Failure.** Preserve the committed session. With no successful snapshot after a login trigger, use the D79 null snapshot fields and a non-null `last_refresh` with `outcome: "failed"`, `data_status: "unavailable"` and UTC `checked_at` from that trigger. Emit only a fixed diagnostic. Retry only on the next successful mock login. No scheduled jobs.
+
+### Library response and refresh semantics
 
 `GET /api/v1/library?snapshot_id=<optional>&cursor=<optional>&limit=<optional>` (authenticated) returns the complete accessible owned Library, independently of tracking membership:
 
