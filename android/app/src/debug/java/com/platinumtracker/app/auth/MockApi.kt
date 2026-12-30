@@ -122,7 +122,7 @@ internal class MockServer(private val api: MockApi = createApi()) : AuthServer {
                 // OkHttp can otherwise repeat a 503 with Retry-After: 0.
                 .addNetworkInterceptor { chain ->
                     val response = chain.proceed(chain.request())
-                    if (response.code == 503 && chain.request().method == "DELETE")
+                    if (response.code == 503 && chain.request().method in setOf("DELETE", "PUT"))
                         response.newBuilder().removeHeader("Retry-After").build() else response
                 }
                 .callTimeout(20, TimeUnit.SECONDS).build()

@@ -8,6 +8,7 @@ import com.platinumtracker.app.core.preferences.PreferenceEnvironment
 import com.platinumtracker.app.core.preferences.PreferencesModule
 import com.platinumtracker.app.library.LibraryState
 import com.platinumtracker.app.library.LibraryStatus
+import com.platinumtracker.app.tracking.*
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -57,6 +58,40 @@ class AuthViewModelTest {
         }
 
         override suspend fun begin(open: suspend (String) -> Unit) = error("unexpected")
+    }
+
+    @Test
+    fun trackingIsHiddenOnLockAndUnauthorizedEndsAccess() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            persisted = session
+            val prefs = PreferencesModule(backgroundScope) { store }
+            val backend = object : AuthBackend by server {
+                override val loadLibrary: suspend (Access.Granted) -> LibraryState = { LibraryState(LibraryStatus.Empty) }
+                override val tracking = object : TrackingData {
+                    override suspend fun load(grant: Access.Granted) = TrackingState(
+                        TrackingStatus.Available, TrackingSnapshot("\"tag\"", emptyList(), "synthetic"), writable = true)
+                    override suspend fun change(grant: Access.Granted, change: TrackingChange) =
+                        TrackingState(TrackingStatus.Invalid)
+                }
+            }
+            val vm = AuthViewModel(backend, prefs, dispatcher, { start }, { currentTime })
+            vm.resume()
+            runCurrent()
+            assertEquals(TrackingStatus.Available, vm.tracking.value.status)
+            vm.lock()
+            assertNull(vm.tracking.value.snapshot)
+            vm.resume()
+            runCurrent()
+            vm.requestTracking(session, TrackingChange.Put("\"tag\"", 620))
+            runCurrent()
+            assertEquals(Access.Locked.Invalid, vm.access.value)
+            assertEquals(TrackingStatus.Locked, vm.tracking.value.status)
+            assertEquals(LibraryStatus.Locked, vm.library.value.status)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

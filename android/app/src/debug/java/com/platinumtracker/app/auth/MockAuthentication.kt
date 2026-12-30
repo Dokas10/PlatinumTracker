@@ -15,6 +15,8 @@ import com.platinumtracker.app.core.database.DatabaseModule
 import com.platinumtracker.app.library.LibraryApi
 import com.platinumtracker.app.library.LibraryRepository
 import com.platinumtracker.app.library.RoomLibraryCache
+import com.platinumtracker.app.tracking.TrackingApi
+import com.platinumtracker.app.tracking.TrackingRepository
 
 // Propagate corruption. Replacing unreadable records could discard a cleanup fence.
 internal fun mockAuthData(file: File, scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())) =
@@ -27,14 +29,22 @@ internal fun platformAuth(context: Context, preferences: com.platinumtracker.app
     val data = mockAuthData(app.noBackupFilesDir.resolve("mock_auth_v1.preferences_pb"))
     val database by lazy { DatabaseModule.create(app) }
     val cache = RoomLibraryCache(dao = { database.libraryDao() })
+    val trackingCache = RoomLibraryCache(dao = { database.libraryDao() }, tracking = true)
     val retrofit = MockServer.retrofit()
     val login = MockLogin(MockServer(retrofit.create(MockApi::class.java)),
         SessionStore(data, PreferenceEnvironment.MOCK, key::obtain, attemptKey::obtain, key::revoke,
             attemptKey::revoke, AndroidKey("platinum.auth.mock.logout.v1")::obtain),
-        preferences::erase, cache::clear)
+        preferences::erase, { account ->
+            try {
+                cache.clear(account)
+            } finally {
+                trackingCache.clear(account)
+            }
+        })
     val library = LibraryRepository(retrofit.create(LibraryApi::class.java), login, cache)
     return object : AuthBackend {
         override val loadLibrary = library::load
+        override val tracking = TrackingRepository(retrofit.create(TrackingApi::class.java), login, trackingCache, preferences::forgetMembership)
         override suspend fun end(grant: Access.Granted, delete: Boolean) = login.end(grant, delete)
         override suspend fun resolve(callback: String?) = login.resolve(callback)
         override suspend fun expire(grant: Access.Granted) = login.expire(grant)

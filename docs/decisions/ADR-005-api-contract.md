@@ -4,9 +4,9 @@
 
 **M4.2.1 amendment — M42-01–03 and M42-05–07 (approved).** Resolve ownership from the authenticated internal UUID. Keep existing mock payloads scoped to mock mode. The Steam identity representation, callback binding and replay storage still require specification. Enforce ADR-003's hybrid D51 barriers before issuing real sessions. See the [Steam decision record](../real-steam-integration-proposal.md#8-approved-decisions-and-specification-gates).
 
-**M4.1.2 amendment — T01–T06 (approved).** The revised eligibility and offline session rules below supersede the former Tracking and invalid-token behavior. Existing payload examples describe established fields. Journey transition encoding, capacity failure handling, reactivation mapping and milestone storage remain unspecified. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
+**M4.1.2 amendment — T01–T06 (approved).** The revised eligibility and offline session rules below supersede the former Tracking and invalid-token behavior. Existing payload examples describe established fields. D87–D91 below specify synthetic Tracking transitions and capacity. Live reactivation sync mapping and milestone storage remain separate. See the [product decision register](../../PRODUCT_VISION.md#6-approved-technical-decisions).
 
-Guide/game catalog reads are distinct from authenticated Library, Tracking List, `steam_achievement_state`, sync, and `manual_achievement_state`/`guide_step_progress` operations. Every user-specific read/write checks account state and ownership. Use versioned typed responses, pagination where needed, stable error codes, and distinguish unsupported, private, unavailable, stale, empty, and failed data. Unknown, expired, or revoked session tokens return HTTP `401` with `error.code: "invalid_session"` and cannot start or continue user-scoped work.
+Guide/game catalog reads are distinct from authenticated Library, Tracking List, `steam_achievement_state`, sync, and `manual_achievement_state`/`guide_step_progress` operations. Every user-specific operation checks account state and ownership of the affected records. D90 distinguishes record ownership from current game ownership. Use versioned typed responses, pagination where needed, stable error codes, and distinguish unsupported, private, unavailable, stale, empty, and failed data. Unknown, expired, or revoked session tokens return HTTP `401` with `error.code: "invalid_session"` and cannot start or continue user-scoped work.
 
 All examples use JSON over HTTPS. Bearer session tokens are sent only in the `Authorization` header. Errors use `{"error":{"code":"...","message":"..."}}`; cooldown errors may include `retry_at`. User-scoped mutations and sync requests use UUID idempotency/operation identifiers where stated.
 
@@ -299,24 +299,68 @@ M42-05 uses a deterministic hash of sorted achievement identifiers. Only a compl
 
 Tracking is separate from the Library and requires connectivity for changes. T01 replaces unrestricted membership.
 
-Keep one tracking record per account and game. Only owned, supported games qualify. Other games stay in the complete accessible Library as `Not yet supported`. An interest list is deferred. Tracking state and completion are independent. The backend enforces at most five active journeys per account transactionally across devices.
+### D87–D91 — Approved synthetic Tracking contract
 
-| From | To | Condition |
-| --- | --- | --- |
-| Untracked | Active | Supported game and a free active slot |
-| Active | Paused | Always allowed |
-| Active or paused | Archived | At least one historical 100% completion verified by Steam for this account and game (T04), regardless of the current percentage |
-| Paused or archived | Active | A free active slot |
-| Any tracked state | Untracked | Non-destructive removal |
+This amendment governs Phase 2B only. It clarifies T01 eligibility for retained records and supersedes the earlier requirement to check current Library ownership for every Tracking operation. Keep the four pilots, authenticated mock sessions, synthetic provenance and D79–D86 Library contract. Use HTTPS and the existing Bearer, active-account and error-envelope rules. Derive the UUID from the session only. Every operation below is online. No offline mutation queue, Steam calls, sync requests or invented progress.
 
-Without a verified historical milestone, an active journey can be paused and either state can be removed from Tracking, but neither can be archived. Completion never archives automatically. New achievements never reactivate an archived journey. Removal stops eligibility for new achievement requests. Keep manual progress, guide steps and verified milestones available on re-addition. Destructive reset is only a future possibility.
+#### D88 — Resources and representations
 
-- `GET /api/v1/me/tracked-games` returns tracked App IDs in user-selected display order, with `support_status` and `added_at`.
-- `PUT /api/v1/me/tracked-games/{app_id}` adds a supported owned Library entry idempotently and returns its tracking state/order. It does not itself execute Steam calls. After adding a supported game, the client requests `trigger: "tracking_added"` through `/sync`; reactivation also requests a targeted refresh, with wire details pending.
-- `DELETE /api/v1/me/tracked-games/{app_id}` removes the membership and returns `204`. It preserves Library data, `steam_achievement_state`, `manual_achievement_state`, `guide_step_progress` and verified completion history. In-flight behavior follows ADR-004.
-- `PUT /api/v1/me/tracked-games/order` accepts the ordered list of currently tracked App IDs and returns the canonical order. Reject duplicate IDs, unowned IDs, or lists that do not match the user's current tracked set.
+All paths below are relative to `/api/v1/me/tracked-games`. Use positive integer App IDs and JSON objects with only the documented fields. Reject duplicate keys, type coercion, nulls and unknown fields. Order positions are zero-based. The following example illustrates a collection, not a seeded membership.
 
-All routes require an active authenticated account and enforce ownership against the accessible Library. Unsupported games remain Library-only.
+```json
+{"data_source":"synthetic","items":[{"app_id":620,"support_status":"supported","added_at":"2026-01-01T00:00:00Z","state":"active","position":0}]}
+```
+
+- **GET collection** returns 200 with all memberships in canonical display order, including retained entries outside the Library. Empty means `items: []`. Return no other account's records. No materialization or refresh. Each item has exactly the fields above. Use UTC RFC 3339 for the actual addition time, current catalog support (`supported` or `unsupported`) and `active`, `paused` or `archived`. Support does not prove ownership. Never return achievement counts or completion evidence here.
+- **PUT /{app_id}** with no body or `{}` adds an untracked game as active or returns its existing membership unchanged, even if paused. With `{"state":"active"}`, add or explicitly reactivate a paused or archived game. With `{"state":"paused"}`, pause an active game. The only optional extra field is D89's `pause_app_id` for activation. A repeated target state without a swap is a no-op. Return 200 with `{"data_source":"synthetic","item":<canonical item>}` where the placeholder denotes the object above. After a swap refresh the collection before presenting both results.
+- **DELETE /{app_id}** without a body removes only the caller's membership in any state. Return 204 without a body even if absent. Preserve Library, achievement states, guide progress, pending operations and verified milestones. Removal ends future dispatch eligibility.
+- **PUT /order** accepts `{"app_ids":[620,1145360]}` with the exact current membership set, once each, including retained entries. An empty list is valid only for an empty set. Return 200 with the GET representation. D91 defines the client projection.
+
+T01 permits active or paused to archived only with an account/game historical Steam-verified 100% milestone, irrespective of current percentage. Phase 2B has no such evidence. Reject these `{"state":"archived"}` requests with `completion_required`. Never manufacture archived entries. Reject every other transition outside the matrix above, including untracked to paused or archived and archived to paused. No automatic archival or reactivation.
+
+#### D88 — Concurrency, idempotency and errors
+
+GET and every successful mutation, including 204, return the current strong collection `ETag`, for example `"opaque-version"`. Use one opaque validator per account across all devices, routes and tabs. Bind it to the account, membership revision, represented support and Library snapshot revision. Never expose a raw UUID or accept another account's validator. Missing Library data still permits a validator. Change it on committed changes, including a swap as one change, and never reuse a prior revision after removal and re-addition. A no-op or rollback does not advance it.
+
+All PUT and DELETE requests require exactly one strong quoted `If-Match` from that collection. Authenticate first, validate request syntax, compare against the current version inside the write transaction, then enforce domain rules. A stale precondition fails even for an otherwise idempotent retry. Idempotency concerns effects, not replay of responses. With a fresh matching tag, repeated addition, state assignment, deletion or identical order has no additional effect and preserves timestamps. A swap is conditional, never a command to toggle two states. A repeated swap must not pause another game. After a lost response or 412, GET and reconcile. Never resubmit automatically. Require renewed user intent for any remaining change.
+
+Use the existing `{"error":{"code":"...","message":"..."}}` envelope with a safe message. Do not disclose foreign membership, validators or identifiers. The following rules apply to valid routes under existing HTTPS, authentication and generic server error handling.
+
+| HTTP | Code | Condition |
+|---|---|---|
+| 401 | `invalid_session` | Existing invalid, revoked, expired or missing session rules |
+| 428 | `tracking_version_required` | Mutation without If-Match |
+| 400 | `invalid_request` | Invalid ID, body, enum, duplicate order IDs or malformed, weak, multiple or wildcard validator |
+| 412 | `tracking_version_conflict` | Well-formed validator does not match the caller's current version |
+| 409 | `invalid_order` | Unique ID set differs from current membership |
+| 409 | `invalid_transition` | State transition not permitted by T01 |
+| 409 | `completion_required` | Archive requested without verified historical evidence |
+| 409 | `library_unavailable` | Required ownership evidence cannot be established from a valid current snapshot |
+| 409 | `ineligible_game` | Unsupported or absent from a valid Library when adding or reactivating |
+| 409 | `active_limit_reached` | Activation would exceed five and no pause choice supplied |
+| 409 | `invalid_pause_choice` | Supplied choice fails D89, including a swap without a new activation |
+
+No rejected request changes state. Do not convert an uncertain commit into confirmed failure or success. Refetch the authoritative list before another user decision. These codes do not replace Library pagination errors or establish live sync contracts.
+
+#### D89 — Explicit exchange
+
+At five active games present the current active choices to the player. Never pick automatically. Send a single PUT to the target, for example `{"state":"active","pause_app_id":620}`. Validate the target's transition and D90 eligibility. A supplied pause choice requires a full account, an actual addition or reactivation and a different currently active source belonging to the caller. A retained active entry is a valid source. Reject rather than ignore an inapplicable choice. Recheck all conditions under the same lock as the version check. Commit source pause, target activation, order and revision together. Roll back all effects on failure. Never split the exchange into two requests.
+
+#### D90 — Eligibility and retention
+
+Check current game ownership and support **only on actual addition or reactivation**. Require a complete, current, available synthetic snapshot for this UUID and a supported catalog entry present in it. Missing, stale, private, unavailable or failed evidence cannot authorize activation. A valid empty snapshot proves absence. A cached page or client claim is insufficient.
+
+Reads, pausing, removal and ordering require account authorization but no Library availability or current game entitlement. Preserve membership, state, order and addition time on support or ownership loss, snapshot replacement or recovery. Active entries still occupy slots. Never silently pause, prune, reactivate or grant achievement or guide access. Refresh a stale validator before a new user decision even when no eligibility check is needed.
+
+#### D91 — Display order and Library filter
+
+Maintain one contiguous order across all states. Append additions and re-additions with a new addition time. Pause, resume and exchanges preserve positions and timestamps of existing members. Compact on removal. Reorder a tab by permuting only its existing slots and submitting the whole list. For example, swapping the active entries of [active A, paused B, active C] yields [C, B, A]. The server validates the complete permutation against the caller's membership, not the Library.
+
+Tracked is the intersection of the displayed account's full Library and all tracked IDs, irrespective of state or current support. Apply search and alphabetical Library order independently of Tracking order. Missing Library entries stay manageable in Tracking only. Unsupported entries keep their label. Distinguish unavailable membership from a confirmed empty list. Never mix accounts or partial pages. T07 Home priority is independent of display order.
+
+#### Full integration boundary
+
+Outside synthetic 2B, preserve the existing authenticated collection, idempotent addition, non-destructive removal and order routes. T01 permits reactivation only with a free slot or an atomic manual exchange. A supported addition is persisted before the client requests `tracking_added` through `/sync`. Reactivation also requires a targeted refresh, with live encoding still pending. ADR-004 governs in-flight results. Membership changes never issue provider requests themselves. No live behavior is authorized here.
 
 **M42-06.** Persist explicit reactivation before requesting sync. Enforce five active slots transactionally across devices. The user manually chooses which game to pause when capacity is full. Do not infer new request fields, triggers or error codes.
 

@@ -14,6 +14,10 @@ import com.platinumtracker.app.auth.Access
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.platinumtracker.app.library.LibraryState
 import com.platinumtracker.app.ui.library.LibraryScreen
+import com.platinumtracker.app.ui.library.GameDetail
+import com.platinumtracker.app.ui.library.notice
+import com.platinumtracker.app.tracking.*
+import com.platinumtracker.app.ui.tracking.*
 import kotlinx.coroutines.flow.StateFlow
 import com.platinumtracker.app.core.preferences.ThemeMode
 import com.platinumtracker.app.ui.components.*
@@ -21,14 +25,19 @@ import com.platinumtracker.app.ui.theme.*
 
 @Composable
 internal fun AuthGate(access: Access, library: StateFlow<LibraryState>, mode: ThemeMode, retry: () -> Unit, signIn: () -> Unit,
-    end: (Access.Granted, Boolean) -> Unit) {
+    end: (Access.Granted, Boolean) -> Unit,
+    tracking: StateFlow<TrackingState>? = null,
+    requestTracking: (Access.Granted, TrackingChange?) -> Unit = { _, _ -> },
+    home: StateFlow<HomeSelection>? = null,
+    homeAction: (Access.Granted, TrackedGame, HomeAction) -> Unit = { _, _, _ -> },
+) {
     val theme = if (access is Access.Granted) mode else ThemeMode.SYSTEM
     PlatinumTrackerTheme(theme) {
         SystemBars(theme)
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.safeDrawingPadding()) {
                 when (access) {
-                    is Access.Granted -> key(access.account) { Authenticated(access, library, retry, end) }
+                    is Access.Granted -> key(access.account) { Authenticated(access, library, retry, end, tracking, requestTracking, home, homeAction) }
                     Access.Locked.Checking -> PtLoadingContent("Checking session…", Modifier.padding(PlatinumDimensions.inset))
                     is Access.Locked -> SignedOut(access, signIn, retry)
                 }
@@ -94,11 +103,42 @@ private fun SignedOut(state: Access.Locked, signIn: () -> Unit, retry: () -> Uni
 
 @Composable
 private fun ColumnScope.Authenticated(access: Access.Granted, library: StateFlow<LibraryState>, retry: () -> Unit,
-    end: (Access.Granted, Boolean) -> Unit) {
+    end: (Access.Granted, Boolean) -> Unit,
+    tracking: StateFlow<TrackingState>? = null,
+    requestTracking: (Access.Granted, TrackingChange?) -> Unit = { _, _ -> },
+    home: StateFlow<HomeSelection>? = null,
+    homeAction: (Access.Granted, TrackedGame, HomeAction) -> Unit = { _, _, _ -> },
+) {
     var page by remember { mutableStateOf(Destination.Home) }
     BackHandler(page != Destination.Home) { page = Destination.Home }
-    if (page == Destination.Library) {
-        LibraryScreen(library.collectAsStateWithLifecycle().value, Modifier.weight(1f).fillMaxWidth())
+    var detailId by remember(page) { mutableStateOf<Long?>(null) }
+    if (page == Destination.Library || page == Destination.Tracking || (page == Destination.Home && tracking != null)) {
+        val selection = home?.collectAsStateWithLifecycle()?.value ?: HomeSelection()
+        val act: (TrackedGame, HomeAction) -> Unit = { game, action -> homeAction(access, game, action) }
+        val data = library.collectAsStateWithLifecycle().value
+        val state = tracking?.collectAsStateWithLifecycle()?.value
+        val controls = state?.let {
+            remember(it, data, access, retry, requestTracking) {
+                TrackingControls(it, data, access.offline,
+                    { if (access.offline) retry() else requestTracking(access, null) },
+                    { change -> requestTracking(access, change) })
+            }
+        }
+        val content = Modifier.weight(1f).fillMaxWidth()
+        when {
+            page == Destination.Library -> LibraryScreen(data, content, controls, selection, act)
+            detailId != null -> {
+                val game = data.snapshot?.games?.find { it.appId.toLong() == detailId }
+                BackHandler { detailId = null }
+                if (game == null) PtOutlinedButton({ detailId = null }) { Text("Back to ${page.name}") }
+                else GameDetail(game, if (access.offline) "Synthetic library · Offline" else "Synthetic library",
+                    data.notice(), content, controls, selection, act, page.name) { detailId = null }
+            }
+            page == Destination.Home && controls != null -> TrackingHome(controls, selection, act,
+                { detailId = it }, { page = Destination.Library }, { page = Destination.Profile }, content)
+            controls != null -> TrackingScreen(controls, content) { detailId = it }
+            else -> Text("Tracking unavailable", content)
+        }
     } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(PlatinumDimensions.inset),
         verticalArrangement = Arrangement.spacedBy(PlatinumSpacing.md)) {
         Brand(Modifier.fillMaxWidth(), "Mock account")
@@ -116,7 +156,7 @@ private fun ColumnScope.Authenticated(access: Access.Granted, library: StateFlow
                     PtButton({ page = Destination.Profile }) { Text("View profile") }
                 }
                 Destination.Library -> Unit
-                Destination.Tracking -> Text("Journey tracking is unavailable in this build.")
+                Destination.Tracking -> Unit
                 Destination.Profile -> {
                     Text(access.subject, style = MaterialTheme.typography.titleLarge)
                     Text(if (access.offline) "Previously verified mock identity" else "Verified mock identity")
@@ -127,7 +167,7 @@ private fun ColumnScope.Authenticated(access: Access.Granted, library: StateFlow
             }
         }
     }
-    AppNavigation(page) { page = it }
+    AppNavigation(page) { detailId = null; page = it }
 }
 
 @Composable

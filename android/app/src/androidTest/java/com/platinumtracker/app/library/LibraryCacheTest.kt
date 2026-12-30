@@ -107,6 +107,11 @@ class LibraryCacheTest {
         val cache = RoomLibraryCache(dao = { db.libraryDao() })
         try {
             assertEquals("ok", db.backendHealthDao().getById(1)?.status)
+            val tracking = RoomLibraryCache(dao = { db.libraryDao() }, tracking = true)
+            val pair = "\"etag\"\n" + text
+            tracking.replace(a, pair)
+            assertNull(tracking.read(b))
+            assertNull(tracking.read(other))
             cache.replace(a, text)
             assertNull(cache.read(b))
             assertNull(cache.read(other))
@@ -114,6 +119,7 @@ class LibraryCacheTest {
             db.close()
             db = open()
             assertEquals(text, cache.read(a))
+            assertEquals(pair, tracking.read(a))
             val sql = db.openHelper.writableDatabase
             sql.query("SELECT ciphertext FROM library_cache").use {
                 assertTrue(it.count > 2)
@@ -122,8 +128,13 @@ class LibraryCacheTest {
             sql.execSQL("""CREATE TRIGGER reject_block BEFORE INSERT ON library_cache
                 WHEN NEW.position=1 BEGIN SELECT RAISE(ABORT,'rollback'); END""")
             assertTrue(runCatching { cache.replace(a, text.reversed()) }.isFailure)
+            assertTrue(runCatching { tracking.replace(a, pair.reversed()) }.isFailure)
             assertEquals(text, cache.read(a))
+            assertEquals(pair, tracking.read(a))
             sql.execSQL("DROP TRIGGER reject_block")
+            tracking.clear(a)
+            assertNull(tracking.read(a))
+            assertEquals(text, cache.read(a))
             sql.execSQL("DELETE FROM library_cache WHERE position=1")
             assertTrue(runCatching { cache.read(a) }.isFailure)
             cache.clear(a)
@@ -132,6 +143,7 @@ class LibraryCacheTest {
         } finally {
             cache.clear(a)
             cache.clear(b)
+            RoomLibraryCache(dao = { db.libraryDao() }, tracking = true).clear(a)
             db.close()
             context.deleteDatabase(name)
         }
