@@ -4,6 +4,8 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.platinumtracker.app.core.preferences.PreferencesModule
+import com.platinumtracker.app.library.LibraryState
+import com.platinumtracker.app.library.LibraryStatus
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
@@ -31,10 +33,13 @@ internal class AuthViewModel(
 ) : ViewModel() {
     private val current = MutableStateFlow<Access>(Access.Locked.Checking)
     val access = current.asStateFlow()
+    private val libraryState = MutableStateFlow(LibraryState(LibraryStatus.Locked))
+    val library = libraryState.asStateFlow()
     private var operation: Job? = null
 
     fun lock() {
         operation?.cancel()
+        libraryState.value = LibraryState(LibraryStatus.Locked)
         current.value = Access.Locked.Checking
     }
 
@@ -113,6 +118,7 @@ internal class AuthViewModel(
             val lifetime = Duration.between(start, result.expiry).toMillis()
             val since = elapsed()
             preferences.bind(result.account)
+            var loading: Job? = null
             var last = start
             while (true) {
                 val now = clock()
@@ -120,8 +126,13 @@ internal class AuthViewModel(
                 if (now < last || remaining <= 0) break
                 last = now
                 current.value = result
+                if (loading == null && backend.loadLibrary != null) {
+                    loading = launch { loadLibrary(result) }
+                }
                 delay(minOf(remaining, 1000L))
             }
+            loading?.cancel()
+            libraryState.value = LibraryState(LibraryStatus.Locked)
             current.value = Access.Locked.Expired
             withContext(NonCancellable + io) {
                 try {
@@ -131,6 +142,26 @@ internal class AuthViewModel(
                 }
             }
             preferences.bind(null)
+        }
+    }
+
+    private suspend fun loadLibrary(grant: Access.Granted) {
+        val read = backend.loadLibrary ?: return
+        libraryState.value = LibraryState(LibraryStatus.Loading)
+        val state = try {
+            withContext(io) { read(grant) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            LibraryState(LibraryStatus.Unavailable)
+        }
+        if (current.value !== grant) return
+        if (state.status == LibraryStatus.Invalid) {
+            lock()
+            current.value = Access.Locked.Invalid
+            withContext(NonCancellable) { preferences.bind(null) }
+        } else {
+            libraryState.value = state
         }
     }
 }

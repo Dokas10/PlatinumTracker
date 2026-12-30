@@ -781,7 +781,7 @@ def test_shutdown_during_threaded_cleanup_is_safe(
             assert db.execute("SELECT COUNT(*) FROM auth_handoffs").fetchone()[0] == (
                 2 if rolled_back else 0
             )
-            assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4
+            assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 5
             tables = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             )}

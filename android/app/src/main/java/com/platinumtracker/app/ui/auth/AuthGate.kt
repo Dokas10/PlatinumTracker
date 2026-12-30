@@ -11,12 +11,16 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import com.platinumtracker.app.auth.Access
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.platinumtracker.app.library.LibraryState
+import com.platinumtracker.app.ui.library.LibraryScreen
+import kotlinx.coroutines.flow.StateFlow
 import com.platinumtracker.app.core.preferences.ThemeMode
 import com.platinumtracker.app.ui.components.*
 import com.platinumtracker.app.ui.theme.*
 
 @Composable
-internal fun AuthGate(access: Access, mode: ThemeMode, retry: () -> Unit, signIn: () -> Unit,
+internal fun AuthGate(access: Access, library: StateFlow<LibraryState>, mode: ThemeMode, retry: () -> Unit, signIn: () -> Unit,
     end: (Access.Granted, Boolean) -> Unit) {
     val theme = if (access is Access.Granted) mode else ThemeMode.SYSTEM
     PlatinumTrackerTheme(theme) {
@@ -24,7 +28,7 @@ internal fun AuthGate(access: Access, mode: ThemeMode, retry: () -> Unit, signIn
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.safeDrawingPadding()) {
                 when (access) {
-                    is Access.Granted -> key(access.account) { Authenticated(access, retry, end) }
+                    is Access.Granted -> key(access.account) { Authenticated(access, library, retry, end) }
                     Access.Locked.Checking -> PtLoadingContent("Checking session…", Modifier.padding(PlatinumDimensions.inset))
                     is Access.Locked -> SignedOut(access, signIn, retry)
                 }
@@ -46,6 +50,8 @@ private fun SignedOut(state: Access.Locked, signIn: () -> Unit, retry: () -> Uni
         Access.Locked.Interrupted -> "The deletion request was interrupted. Its outcome is unknown."
         Access.Locked.Reconcile -> "Server error. Account status could not be verified."
         Access.Locked.CleanupFailed -> "Local cleanup could not be confirmed. Check local storage."
+        Access.Locked.LogoutIncomplete -> "Local access blocked. Device cleanup is incomplete."
+        Access.Locked.LogoutUnknown -> "Sign-out could not be confirmed. Retry before closing the app."
         Access.Locked.Waiting -> "Waiting for the browser. You can start a new sign-in."
         Access.Locked.Expired -> "Your session or sign-in attempt expired. Sign in again."
         Access.Locked.Invalid -> "Your session is no longer valid. Sign in again."
@@ -62,6 +68,10 @@ private fun SignedOut(state: Access.Locked, signIn: () -> Unit, retry: () -> Uni
             Access.Locked.InitialUnknown, Access.Locked.FinalUnknown, Access.Locked.Reconcile,
             Access.Locked.Interrupted -> {
                 Text("Contact support for account reconciliation. No further deletion request will be sent.")
+                return@Column
+            }
+            Access.Locked.LogoutIncomplete, Access.Locked.LogoutUnknown -> {
+                PtOutlinedButton(retry) { Text("Retry sign-out") }
                 return@Column
             }
             Access.Locked.NotStarted, Access.Locked.CleanupFailed -> {
@@ -83,11 +93,13 @@ private fun SignedOut(state: Access.Locked, signIn: () -> Unit, retry: () -> Uni
 }
 
 @Composable
-private fun ColumnScope.Authenticated(access: Access.Granted, retry: () -> Unit,
+private fun ColumnScope.Authenticated(access: Access.Granted, library: StateFlow<LibraryState>, retry: () -> Unit,
     end: (Access.Granted, Boolean) -> Unit) {
     var page by remember { mutableStateOf(Destination.Home) }
     BackHandler(page != Destination.Home) { page = Destination.Home }
-    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(PlatinumDimensions.inset),
+    if (page == Destination.Library) {
+        LibraryScreen(library.collectAsStateWithLifecycle().value, Modifier.weight(1f).fillMaxWidth())
+    } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(PlatinumDimensions.inset),
         verticalArrangement = Arrangement.spacedBy(PlatinumSpacing.md)) {
         Brand(Modifier.fillMaxWidth(), "Mock account")
         if (access.offline) {
@@ -103,7 +115,7 @@ private fun ColumnScope.Authenticated(access: Access.Granted, retry: () -> Unit,
                     Spacer(Modifier.height(PlatinumSpacing.md))
                     PtButton({ page = Destination.Profile }) { Text("View profile") }
                 }
-                Destination.Library -> Text("Library import is unavailable in this build.")
+                Destination.Library -> Unit
                 Destination.Tracking -> Text("Journey tracking is unavailable in this build.")
                 Destination.Profile -> {
                     Text(access.subject, style = MaterialTheme.typography.titleLarge)

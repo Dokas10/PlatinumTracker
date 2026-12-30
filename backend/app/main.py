@@ -16,6 +16,7 @@ from .api.auth import AuthApiError, create_auth_router
 from .api.achievement_catalog import create_achievement_catalog_router
 from .api.games import create_game_catalog_router
 from .api.health import router as health_router
+from .api.library import create_library_router
 from .auth_config import AuthConfig
 from .auth_errors import (
     AccountStateError,
@@ -172,6 +173,7 @@ def create_app(
     application.include_router(create_game_catalog_router())
     application.include_router(create_achievement_catalog_router())
     application.include_router(create_auth_router(auth_service, auth_config.base_url, deletion))
+    application.include_router(create_library_router(auth_service.library))
 
     @application.exception_handler(AccountStateError)
     async def account_state_handler(request: Request, exception: AccountStateError) -> PlainTextResponse:

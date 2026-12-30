@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             AuthGate(
                 access = auth.access.collectAsState().value,
+                library = auth.library,
                 mode = preferences.themeMode.collectAsState().value,
                 retry = { auth.resume() },
                 end = auth::end,

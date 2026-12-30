@@ -38,10 +38,12 @@ def test_migrations_are_idempotent_and_create_catalog_and_auth_schema(tmp_path) 
         "pending_account_deletions",
         "auth_generation",
         "deletion_worker_health", "auth_domain", "mock_handoff_bindings", "auth_barrier_metrics",
+        "library_snapshots", "library_entries",
     }
     assert [row["version"] for row in versions] == [
         "0001_initial",
         "0002_auth_persistence", "0003_account_deletion", "0004_mock_bindings",
+        "0005_synthetic_library",
     ]
 
 
@@ -174,6 +176,7 @@ def _migration_snapshot(db):
                 "app_sessions", "login_attempts", "auth_handoffs",
                 "pending_account_deletions", "auth_generation", "deletion_worker_health",
                 "auth_domain", "mock_handoff_bindings", "auth_barrier_metrics",
+                "library_snapshots", "library_entries",
             )
         }
 
@@ -186,7 +189,7 @@ def test_qa006_parallel_initializers(tmp_path, monkeypatch, populated):
         with db.connect() as conn:
             conn.execute("INSERT INTO games VALUES (620, 'Fixture', NULL)")
             conn.execute("INSERT INTO achievement_definitions VALUES (620,'A','a','b',NULL)")
-            conn.execute("INSERT INTO users VALUES ('u','mock','subject',NULL,'active',0,0,NULL)")
+            conn.execute("INSERT INTO users VALUES ('u','mock','subject',NULL,'active',0,0,NULL,NULL)")
             conn.execute("INSERT INTO app_sessions VALUES (zeroblob(32),'u',0,2592000000,NULL)")
             conn.execute(
                 "INSERT INTO login_attempts VALUES "
@@ -225,6 +228,7 @@ def test_qa006_parallel_initializers(tmp_path, monkeypatch, populated):
     after = _migration_snapshot(db)
     assert [row[0] for row in after["schema_migrations"]] == [
         "0001_initial", "0002_auth_persistence", "0003_account_deletion", "0004_mock_bindings",
+        "0005_synthetic_library",
     ]
     for table in after.keys() - {"schema_migrations"}:
         assert sum(f"CREATE TABLE {table} (" in sql for sql in statements) == int(not populated)
@@ -283,7 +287,7 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
             if "SELECT" in sql and "schema_migrations" in sql:
                 events.append("protected" if self.in_transaction else "unprotected")
                 if self.in_transaction:
-                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 4
+                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 5
             return super().execute(sql, parameters)
 
         def close(self):
@@ -311,9 +315,9 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
         contender.result(timeout=6)
     assert events == [
         "attempt", "busy", "DDL", "writer closed", "acquired",
-        "protected", "protected", "protected", "protected", "contender closed",
+        "protected", "protected", "protected", "protected", "protected", "contender closed",
     ]
-    assert len(_migration_snapshot(db)["schema_migrations"]) == 4
+    assert len(_migration_snapshot(db)["schema_migrations"]) == 5
 
 
 @pytest.mark.parametrize("failure", ["sql", "version", "conflict", "timeout"])
@@ -437,7 +441,7 @@ def test_deletion_schema_enforces_lease_invariants(tmp_path):
         assert {index["name"] for index in indexes if index["partial"]} == {
             "idx_deletion_retry_due", "idx_deletion_lease_expiry"
         }
-        conn.execute("INSERT INTO users VALUES ('u','mock','subject',NULL,'deleting',0,0,1)")
+        conn.execute("INSERT INTO users VALUES ('u','mock','subject',NULL,'deleting',0,0,1,NULL)")
         insert = (
             "INSERT INTO pending_account_deletions "
             "(operation_id,user_id,state,created_at_ms,updated_at_ms,next_attempt_at_ms) "

@@ -12,6 +12,8 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,23 +42,96 @@ internal class MockLogin(
     private val server: AuthServer,
     private val storage: SecretStore,
     private val erase: suspend (PreferenceAccount) -> Unit = { error("Missing account cleanup") },
+    private val clearLibrary: suspend (PreferenceAccount) -> Unit = {},
     private val now: () -> Instant = { Instant.now() },
 ) {
     private val mutex = Mutex()
     private var activeGrant: Access.Granted? = null
 
     private var erasurePending = false
-    private var logoutPending = false
+    private class PendingLogout(
+        val account: PreferenceAccount,
+        var marked: Boolean = false,
+        var invalidated: Boolean = marked,
+    )
+    private var logoutPending: PendingLogout? = null
 
-    // Replace the encrypted session before DELETE. Never replay a destructive
-    // request after process death. Only local, idempotent cleanup can resume.
+    // A grant belongs to exactly one binding, even on a repeat login.
+    suspend fun <T> withLibrarySession(grant: Access.Granted, block: suspend (Session) -> T): T =
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            check(activeGrant === grant && !erasurePending && grant.account.environment == PreferenceEnvironment.MOCK)
+            val session = checkNotNull(Session.restore(storage, now(), grant.account.uuid))
+            check(session.deadline == grant.expiry && (session.subject ?: LegacySubject) == grant.subject)
+            currentCoroutineContext().ensureActive()
+            block(session)
+        }
+
+    // As with /me, serialize a single bounded request against session changes.
+    // Never let an offline resume race a definitive 401 or interrupted check.
+    suspend fun <T> libraryRequest(
+        grant: Access.Granted,
+        request: suspend (String) -> retrofit2.Response<T>,
+    ): retrofit2.Response<T> = withLibrarySession(grant) { session ->
+        check(!grant.offline)
+        withContext(NonCancellable) {
+            storage.write(Slot.SESSION, Session.CHECKING + session.encode())
+            var rejected = false
+            try {
+                val response = request(session.token)
+                rejected = response.code() == 401
+                if (rejected) {
+                    // Report rejection even when durable erasure fails. CHECKING
+                    // prevents offline reuse if both storage and revocation fail.
+                    runCatching { invalidate() }
+                    runCatching { clearLibrary(grant.account) }
+                }
+                response
+            } finally {
+                if (!rejected) storage.write(Slot.SESSION, session.encode())
+            }
+        }
+    }
+
+    // Under mutex, retain proof of invalidation even if later cleanup retries fail.
+    private suspend fun finishLogout(pending: PendingLogout): Access.Locked? {
+        logoutPending = pending
+        suspend fun tryMarker() {
+            if (!pending.marked && runCatching { storage.markLogout(pending.account.uuid) }.isSuccess) {
+                pending.marked = true
+                pending.invalidated = true
+            }
+        }
+        tryMarker()
+        if (!pending.invalidated) pending.invalidated = runCatching { storage.clearLogin() }.isSuccess
+        val cleared = runCatching { clearLibrary(pending.account) }.isSuccess
+        if (!cleared) tryMarker()
+        if (!pending.invalidated) return Access.Locked.LogoutUnknown
+        // Also remove a marker whose initial edit committed before throwing.
+        if (!cleared || runCatching { storage.write(Slot.LOGOUT, null) }.isFailure)
+            return Access.Locked.LogoutIncomplete
+        logoutPending = null
+        return null
+    }
+
     private suspend fun recovery(): Access.Locked? {
+        logoutPending?.let { return finishLogout(it) ?: Access.Locked.LocalLogout }
+        storage.read(Slot.LOGOUT)?.let {
+            val account = PreferenceAccount(PreferenceEnvironment.MOCK, canonicalId(it))
+            return finishLogout(PendingLogout(account, marked = true)) ?: Access.Locked.LocalLogout
+        }
         val record = storage.read(Slot.SESSION) ?: return null
+        if (record.startsWith("logout|")) {
+            val account = PreferenceAccount(PreferenceEnvironment.MOCK, canonicalId(record.substringAfter('|')))
+            return finishLogout(PendingLogout(account)) ?: Access.Locked.LocalLogout
+        }
         if (!record.startsWith("delete|")) return null
         val (_, state, payload) = record.split('|', limit = 3)
         val result = Access.Locked.valueOf(state)
         if (result == Access.Locked.Deleted) {
-            erase(PreferenceAccount(PreferenceEnvironment.MOCK, canonicalId(payload)))
+            val account = PreferenceAccount(PreferenceEnvironment.MOCK, canonicalId(payload))
+            clearLibrary(account)
+            erase(account)
             storage.write(Slot.SESSION, null)
         }
         return result
@@ -72,16 +147,14 @@ internal class MockLogin(
                     if (grant.offline) null else Session.restore(storage, now(), grant.account.uuid)?.token
                 } catch (_: Exception) {
                     null
-                } finally {
-                    logoutPending = true
-                    invalidate()
                 }
-                if (token == null) return@withContext Access.Locked.LocalLogout
-                return@withContext try {
+                val cleanup = finishLogout(PendingLogout(grant.account))
+                val outcome = if (token == null) Access.Locked.LocalLogout else try {
                     server.end(token, false)
                 } catch (_: Exception) {
                     Access.Locked.LocalLogout
                 }
+                return@withContext cleanup ?: outcome
             }
             val record = checkNotNull(storage.read(Slot.SESSION))
             val session = Session.decode(record)
@@ -103,7 +176,11 @@ internal class MockLogin(
                     storage.write(Slot.SESSION, "delete|Deleted|${session.owner}")
                     recovery()
                 }
-                Access.Locked.Invalid, Access.Locked.Incomplete -> invalidate()
+                Access.Locked.Invalid, Access.Locked.Incomplete -> try {
+                    invalidate()
+                } finally {
+                    clearLibrary(grant.account)
+                }
                 Access.Locked.NotStarted -> storage.write(Slot.SESSION, Session.CHECKING + record)
                 Access.Locked.InitialUnknown, Access.Locked.FinalUnknown, Access.Locked.Reconcile ->
                     storage.write(Slot.SESSION, "delete|$result|$record")
@@ -119,18 +196,23 @@ internal class MockLogin(
         erasurePending = true
         activeGrant = null
         try {
-            if (logoutPending) storage.clearLogin() else storage.write(Slot.SESSION, null)
+            storage.write(Slot.SESSION, null)
         } catch (failure: Exception) {
             // Make stale ciphertext unreadable even after process death.
-            if (!logoutPending) storage.revokeSessionKey()
+            storage.revokeSessionKey()
             throw failure
         }
-        logoutPending = false
         erasurePending = false
     }
 
     suspend fun expire(grant: Access.Granted) = mutex.withLock {
-        if (activeGrant === grant) invalidate()
+        if (activeGrant === grant) {
+            try {
+                invalidate()
+            } finally {
+                clearLibrary(grant.account)
+            }
+        }
     }
 
     private val random = SecureRandom()
@@ -161,6 +243,7 @@ internal class MockLogin(
     }
 
     suspend fun resolve(callback: String?): Access = mutex.withLock {
+        activeGrant = null
         if (erasurePending) invalidate()
         recovery()?.let { return@withLock it }
         val exchanged = try {
@@ -186,7 +269,11 @@ internal class MockLogin(
 
     private suspend fun validate(session: Session, record: String, exchanged: UUID?, interrupted: Boolean): Access {
         suspend fun reject(reason: Access.Locked): Access {
-            invalidate()
+            try {
+                invalidate()
+            } finally {
+                clearLibrary(PreferenceAccount(PreferenceEnvironment.MOCK, session.owner))
+            }
             return reason
         }
         if (exchanged == null && !interrupted) storage.write(Slot.SESSION, Session.CHECKING + record)

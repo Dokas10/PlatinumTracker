@@ -17,22 +17,34 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.first
 
 internal interface SecretStore {
+    // Atomically replace both credentials with the encrypted cleanup record.
+    suspend fun markLogout(owner: java.util.UUID)
+    fun revokeAttemptKey() { error("No attempt key configured") }
+    suspend fun eraseCredentials()
     suspend fun clearLogin() {
-        write(Slot.SESSION, null)
-        write(Slot.ATTEMPT, null)
+        try {
+            eraseCredentials()
+        } catch (_: Exception) {
+            val sessionGone = runCatching { revokeSessionKey() }.isSuccess
+            val attemptGone = runCatching { revokeAttemptKey() }.isSuccess
+            if (!sessionGone || !attemptGone) throw java.io.IOException()
+        }
     }
     fun revokeSessionKey() { error("No session key configured") }
     suspend fun read(slot: Slot): String?
     suspend fun write(slot: Slot, value: String?)
 }
 
-internal enum class Slot { ATTEMPT, SESSION }
+internal enum class Slot { ATTEMPT, SESSION, LOGOUT }
 
 internal class AndroidKey(private val alias: String) {
     private val store by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
 
     @Synchronized
-    fun revoke() = store.deleteEntry(alias)
+    fun revoke() {
+        store.deleteEntry(alias)
+        check(!store.containsAlias(alias))
+    }
 
     @Synchronized
     fun obtain(): SecretKey {
@@ -60,27 +72,39 @@ internal class SessionStore(
     private val attemptKey: () -> SecretKey,
     private val revoke: () -> Unit,
     private val revokeAttempt: () -> Unit = { error("No attempt key configured") },
+    private val logoutKey: () -> SecretKey = { error("No logout key configured") },
 ) : SecretStore {
     constructor(data: DataStore<Preferences>, environment: PreferenceEnvironment, key: () -> SecretKey) :
         this(data, environment, key, key, { error("No session key configured") })
 
     override fun revokeSessionKey() = revoke()
-    override suspend fun clearLogin() {
-        try {
-            data.edit {
-                it.remove(field(Slot.SESSION))
-                it.remove(field(Slot.ATTEMPT))
-            }
-        } catch (failure: Exception) {
-            try {
-                revoke()
-            } finally {
-                revokeAttempt()
-            }
-            throw failure
+    override fun revokeAttemptKey() = revokeAttempt()
+    override suspend fun markLogout(owner: java.util.UUID) {
+        data.edit {
+            it[field(Slot.LOGOUT)] = encrypt(Slot.LOGOUT, owner.toString())
+            it.remove(field(Slot.SESSION))
+            it.remove(field(Slot.ATTEMPT))
         }
     }
-    private fun key(slot: Slot) = if (slot == Slot.SESSION) sessionKey() else attemptKey()
+    override suspend fun eraseCredentials() {
+        data.edit {
+            it.remove(field(Slot.SESSION))
+            it.remove(field(Slot.ATTEMPT))
+        }
+    }
+    private fun key(slot: Slot) = when (slot) {
+        Slot.SESSION -> sessionKey()
+        Slot.ATTEMPT -> attemptKey()
+        Slot.LOGOUT -> logoutKey()
+    }
+
+    private fun encrypt(slot: Slot, value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key(slot))
+        cipher.updateAAD(field(slot).name.toByteArray())
+        check(cipher.iv.size == 12)
+        return Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()))
+    }
 
     private fun field(slot: Slot) = stringPreferencesKey("auth.v1.${environment.name}.${slot.name}")
 
@@ -90,11 +114,7 @@ internal class SessionStore(
             if (value == null) {
                 prefs.remove(field)
             } else {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, key(slot))
-                cipher.updateAAD(field.name.toByteArray())
-                check(cipher.iv.size == 12)
-                prefs[field] = Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()))
+                prefs[field] = encrypt(slot, value)
             }
         }
     }
@@ -115,7 +135,10 @@ internal class SessionStore(
             // Includes AEADBadTagException. Other provider failures must not erase a recoverable record.
             null
         }
-        if (decoded == null) data.edit { if (it.asMap()[field] == raw) it.remove(field) }
+        if (decoded == null) {
+            check(slot != Slot.LOGOUT)
+            data.edit { if (it.asMap()[field] == raw) it.remove(field) }
+        }
         return decoded
     }
 }

@@ -227,10 +227,10 @@ class AuthRepository:
                     """
                     INSERT INTO users (
                         user_id, identity_source, mock_subject, steamid64,
-                        status, created_at_ms, last_login_at_ms
-                    ) VALUES (?, 'mock', ?, NULL, 'active', ?, ?)
+                        status, created_at_ms, last_login_at_ms, library_login_at_ms
+                    ) VALUES (?, 'mock', ?, NULL, 'active', ?, ?, ?)
                     """,
-                    (user_id, mock_subject, now_ms, now_ms),
+                    (user_id, mock_subject, now_ms, now_ms, now_ms),
                 )
                 user = connection.execute(
                     "SELECT user_id, identity_source, mock_subject, steamid64 "
@@ -239,8 +239,8 @@ class AuthRepository:
                 ).fetchone()
             else:
                 connection.execute(
-                    "UPDATE users SET last_login_at_ms = ? WHERE user_id = ?",
-                    (now_ms, user["user_id"]),
+                    "UPDATE users SET last_login_at_ms=?, library_login_at_ms=? WHERE user_id=?",
+                    (now_ms, now_ms, user["user_id"]),
                 )
 
             consumed = connection.execute(
@@ -284,10 +284,10 @@ class AuthRepository:
         self, *, token_hash: bytes, clock: Callable[[], int]
     ) -> AuthenticatedIdentity | None:
         with self._database.connect() as connection:
-            return self._session_identity(connection, token_hash, clock)
+            return self.session_identity(connection, token_hash, clock)
 
     @staticmethod
-    def _session_identity(
+    def session_identity(
         connection: sqlite3.Connection, token_hash: bytes, clock: Callable[[], int]
     ) -> AuthenticatedIdentity | None:
         row = connection.execute(
@@ -318,7 +318,7 @@ class AuthRepository:
     def revoke_active_session(self, *, token_hash: bytes, clock: Callable[[], int]) -> bool:
         with self._database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if self._session_identity(connection, token_hash, clock) is None:
+            if self.session_identity(connection, token_hash, clock) is None:
                 return False
             now_ms = clock()
             updated = connection.execute(

@@ -10,6 +10,8 @@ from typing import Callable
 from app.auth_errors import InvalidSessionError
 from app.persistence.auth_repository import AuthRepository, AuthenticatedIdentity
 from app.persistence.database import Database
+from app.persistence.library_repository import LibraryRepository
+from app.services.library import LibraryService
 
 LOGIN_ATTEMPT_TTL_MS = 10 * 60 * 1000
 ALLOWED_REDIRECT_URI = "platinumtracker://auth/callback"
@@ -38,6 +40,7 @@ class SessionExchange:
 class AuthService:
     def __init__(self, database: Database, clock: Clock = system_clock_ms) -> None:
         self._repository = AuthRepository(database)
+        self.library = LibraryService(LibraryRepository(database, clock))
         self._clock = clock
 
     def cleanup_expired_records(self) -> None:
@@ -81,6 +84,7 @@ class AuthService:
             token_hash=hashlib.sha256(access_token.encode("ascii")).digest(),
             clock=self._clock,
         )
+        self.library.after_login(access_token)
         return SessionExchange(
             access_token=access_token,
             expires_at_ms=session.expires_at_ms,

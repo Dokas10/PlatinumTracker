@@ -24,6 +24,114 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SessionStoreTest {
     @Test
+    fun corruptStoreBlocksRestartCallbacksAndLoginUntilMarkerCleanup() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val alias = "test." + UUID.randomUUID()
+        val file = app.noBackupFilesDir.resolve("$alias.preferences_pb")
+        val owner = UUID.randomUUID()
+        val marker = AndroidKey("$alias.logout")
+        val corrupt = byteArrayOf(0x0a, 0x7f, 0x01)
+        val server = object : AuthServer {
+            override suspend fun login(state: String, challenge: String): Attempt = error("unexpected")
+            override suspend fun exchange(id: UUID, verifier: String): Grant = error("unexpected")
+            override suspend fun end(token: String, delete: Boolean): Access.Locked = error("unexpected")
+            override suspend fun me(token: String, expectedSubject: String): UUID = error("unexpected")
+        }
+        suspend fun reopen(test: suspend (SessionStore) -> Unit) {
+            val job = SupervisorJob()
+            try {
+                val data = mockAuthData(file, CoroutineScope(job + Dispatchers.IO))
+                test(SessionStore(data, PreferenceEnvironment.MOCK, { error("unexpected") },
+                    { error("unexpected") }, {}, {}, marker::obtain))
+            } finally {
+                job.cancelAndJoin()
+            }
+        }
+        val cleaned = mutableListOf<UUID>()
+        try {
+            reopen { it.markLogout(owner) }
+            val intact = file.readBytes()
+            file.writeBytes(corrupt)
+            repeat(2) {
+                reopen { store ->
+                    val auth = MockLogin(server, store, {}, { cleaned.add(it.uuid) })
+                    suspend fun blocked(action: suspend () -> Unit) {
+                        assertTrue(runCatching { action() }.exceptionOrNull() is androidx.datastore.core.CorruptionException)
+                    }
+                    blocked { auth.resolve(null) }
+                    blocked { auth.resolve(Callback) }
+                    blocked { auth.begin { fail("browser opened") } }
+                    assertTrue(cleaned.isEmpty())
+                }
+                assertArrayEquals(corrupt, file.readBytes())
+            }
+            // Simulate reconciliation with the original authenticated marker, never an empty file.
+            file.writeBytes(intact)
+            reopen { store ->
+                val auth = MockLogin(server, store, {}, { throw java.io.IOException() })
+                assertEquals(Access.Locked.LogoutIncomplete, auth.resolve(Callback))
+                assertEquals(owner.toString(), store.read(Slot.LOGOUT))
+            }
+            reopen { store ->
+                val auth = MockLogin(server, store, {}, { cleaned.add(it.uuid) })
+                assertEquals(Access.Locked.LocalLogout, auth.resolve(null))
+                assertEquals(listOf(owner), cleaned)
+                assertNull(store.read(Slot.LOGOUT))
+                assertEquals(Access.Locked.SignedOut, auth.resolve(null))
+            }
+        } finally {
+            marker.revoke()
+            file.delete()
+        }
+        Unit
+    }
+
+    @Test
+    fun encryptedLogoutMarkerSurvivesRestartAndCredentialKeyRevocation() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val alias = "test." + UUID.randomUUID()
+        val file = app.noBackupFilesDir.resolve("$alias.preferences_pb")
+        val owner = UUID.randomUUID()
+        val session = AndroidKey(alias)
+        val attempt = AndroidKey("$alias.attempt")
+        val marker = AndroidKey("$alias.logout")
+        try {
+            repeat(2) { pass ->
+                val job = SupervisorJob()
+                try {
+                    val data = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
+                    val store = SessionStore(data, PreferenceEnvironment.MOCK, session::obtain, attempt::obtain,
+                        session::revoke, attempt::revoke, marker::obtain)
+                    if (pass == 0) {
+                        store.write(Slot.SESSION, "token")
+                        store.write(Slot.ATTEMPT, "reference")
+                        store.markLogout(owner)
+                        assertEquals(1, data.data.first().asMap().size)
+                        assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains(owner.toString()))
+                        session.revoke()
+                        attempt.revoke()
+                    } else {
+                        assertNull(store.read(Slot.SESSION))
+                        assertNull(store.read(Slot.ATTEMPT))
+                        assertEquals(owner.toString(), store.read(Slot.LOGOUT))
+                        marker.revoke()
+                        assertTrue(runCatching { store.read(Slot.LOGOUT) }.isFailure)
+                        assertEquals(1, data.data.first().asMap().size)
+                    }
+                } finally {
+                    job.cancelAndJoin()
+                }
+            }
+        } finally {
+            session.revoke()
+            attempt.revoke()
+            marker.revoke()
+            file.delete()
+        }
+        Unit
+    }
+
+    @Test
     fun logoutRevokesBothKeysWhenAtomicEraseFails() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val alias = "test." + UUID.randomUUID()
@@ -43,7 +151,10 @@ class SessionStoreTest {
             }
             val failing = SessionStore(broken, PreferenceEnvironment.MOCK,
                 session::obtain, attempt::obtain, session::revoke, attempt::revoke)
-            assertTrue(runCatching { failing.clearLogin() }.exceptionOrNull() is java.io.IOException)
+            failing.clearLogin()
+            val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            assertFalse(keys.containsAlias(alias))
+            assertFalse(keys.containsAlias("$alias.attempt"))
             assertEquals(2, data.data.first().asMap().size)
             assertNull(store.read(Slot.SESSION))
             assertNull(store.read(Slot.ATTEMPT))
