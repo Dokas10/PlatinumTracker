@@ -17,6 +17,8 @@ from .api.achievement_catalog import create_achievement_catalog_router
 from .api.games import create_game_catalog_router
 from .api.health import router as health_router
 from .api.library import create_library_router
+from .api.tracking import create_tracking_router
+from .persistence.tracking_repository import TrackingConflict
 from .auth_config import AuthConfig
 from .auth_errors import (
     AccountStateError,
@@ -174,6 +176,14 @@ def create_app(
     application.include_router(create_achievement_catalog_router())
     application.include_router(create_auth_router(auth_service, auth_config.base_url, deletion))
     application.include_router(create_library_router(auth_service.library))
+    application.include_router(create_tracking_router(auth_service))
+
+    @application.exception_handler(TrackingConflict)
+    async def tracking_conflict(request: Request, exception: TrackingConflict) -> JSONResponse:
+        code = str(exception)
+        if code == "tracking_version_conflict":
+            return _error_response(412, code, "The Tracking list has changed.")
+        return _error_response(409, code, "The requested Tracking change is not allowed.")
 
     @application.exception_handler(AccountStateError)
     async def account_state_handler(request: Request, exception: AccountStateError) -> PlainTextResponse:

@@ -123,6 +123,9 @@ def test_only_upgrade_recognized_unmarked_databases(tmp_path, kind):
         with db.connect() as conn:
             conn.execute("DROP TABLE auth_domain")
             if kind == "legacy":
+                conn.execute("DELETE FROM schema_migrations WHERE version='0006_synthetic_tracking'")
+                conn.execute("DROP TABLE tracked_games")
+                conn.execute("DROP TABLE tracking_versions")
                 conn.execute("DELETE FROM schema_migrations WHERE version='0005_synthetic_library'")
                 conn.execute("DROP TABLE library_entries")
                 conn.execute("DROP TABLE library_snapshots")

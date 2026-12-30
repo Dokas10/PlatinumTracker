@@ -6,6 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.platinumtracker.app.core.preferences.PreferencesModule
 import com.platinumtracker.app.library.LibraryState
 import com.platinumtracker.app.library.LibraryStatus
+import com.platinumtracker.app.tracking.HomeAction
+import com.platinumtracker.app.tracking.JourneyState
+import com.platinumtracker.app.tracking.TrackedGame
+import com.platinumtracker.app.tracking.TrackingChange
+import com.platinumtracker.app.tracking.TrackingState
+import com.platinumtracker.app.tracking.TrackingStatus
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
@@ -35,9 +41,30 @@ internal class AuthViewModel(
     val access = current.asStateFlow()
     private val libraryState = MutableStateFlow(LibraryState(LibraryStatus.Locked))
     val library = libraryState.asStateFlow()
+    private val trackingState = MutableStateFlow(TrackingState(TrackingStatus.Locked))
+    val tracking = trackingState.asStateFlow()
+    val home = preferences.home
+
+    fun homeAction(grant: Access.Granted, game: TrackedGame, action: HomeAction) {
+        if (current.value !== grant) return
+        val snapshot = trackingState.value.snapshot ?: return
+        if (game !in snapshot.items || (action != HomeAction.Unpin && game.state != JourneyState.Active)) return
+        val save = preferences.prepareHome(grant.account, snapshot, game, action)
+        viewModelScope.launch {
+            if (current.value === grant && game in trackingState.value.snapshot?.items.orEmpty()) save()
+        }
+    }
+    private var trackingJob: Job? = null
     private var operation: Job? = null
 
+    private fun lockTracking() {
+        trackingJob?.cancel()
+        trackingJob = null
+        trackingState.value = TrackingState(TrackingStatus.Locked)
+    }
+
     fun lock() {
+        lockTracking()
         operation?.cancel()
         libraryState.value = LibraryState(LibraryStatus.Locked)
         current.value = Access.Locked.Checking
@@ -128,10 +155,12 @@ internal class AuthViewModel(
                 current.value = result
                 if (loading == null && backend.loadLibrary != null) {
                     loading = launch { loadLibrary(result) }
+                    requestTracking(result)
                 }
                 delay(minOf(remaining, 1000L))
             }
             loading?.cancel()
+            lockTracking()
             libraryState.value = LibraryState(LibraryStatus.Locked)
             current.value = Access.Locked.Expired
             withContext(NonCancellable + io) {
@@ -142,6 +171,36 @@ internal class AuthViewModel(
                 }
             }
             preferences.bind(null)
+        }
+    }
+
+    fun requestTracking(grant: Access.Granted, change: TrackingChange? = null) {
+        val data = backend.tracking ?: return
+        if (current.value !== grant || trackingJob?.isActive == true) return
+        if (change != null && (grant.offline || !trackingState.value.writable)) return
+        val previous = trackingState.value.snapshot
+        trackingState.value = TrackingState(TrackingStatus.Loading, previous)
+        trackingJob = viewModelScope.launch {
+            val result = try {
+                withContext(io) {
+                    if (change == null) data.load(grant) else data.change(grant, change)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                TrackingState(TrackingStatus.Unavailable, previous)
+            }
+            if (current.value !== grant) return@launch
+            if (result.status == TrackingStatus.Invalid) {
+                lock()
+                current.value = Access.Locked.Invalid
+                withContext(NonCancellable) { preferences.bind(null) }
+            } else {
+                trackingState.value = result
+                if (result.writable && result.snapshot != null) {
+                    preferences.prepareHome(grant.account, result.snapshot)()
+                }
+            }
         }
     }
 

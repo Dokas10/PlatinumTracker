@@ -38,12 +38,12 @@ def test_migrations_are_idempotent_and_create_catalog_and_auth_schema(tmp_path) 
         "pending_account_deletions",
         "auth_generation",
         "deletion_worker_health", "auth_domain", "mock_handoff_bindings", "auth_barrier_metrics",
-        "library_snapshots", "library_entries",
+        "library_snapshots", "library_entries", "tracking_versions", "tracked_games",
     }
     assert [row["version"] for row in versions] == [
         "0001_initial",
         "0002_auth_persistence", "0003_account_deletion", "0004_mock_bindings",
-        "0005_synthetic_library",
+        "0005_synthetic_library", "0006_synthetic_tracking",
     ]
 
 
@@ -176,7 +176,7 @@ def _migration_snapshot(db):
                 "app_sessions", "login_attempts", "auth_handoffs",
                 "pending_account_deletions", "auth_generation", "deletion_worker_health",
                 "auth_domain", "mock_handoff_bindings", "auth_barrier_metrics",
-                "library_snapshots", "library_entries",
+                "library_snapshots", "library_entries", "tracking_versions", "tracked_games",
             )
         }
 
@@ -228,7 +228,7 @@ def test_qa006_parallel_initializers(tmp_path, monkeypatch, populated):
     after = _migration_snapshot(db)
     assert [row[0] for row in after["schema_migrations"]] == [
         "0001_initial", "0002_auth_persistence", "0003_account_deletion", "0004_mock_bindings",
-        "0005_synthetic_library",
+        "0005_synthetic_library", "0006_synthetic_tracking",
     ]
     for table in after.keys() - {"schema_migrations"}:
         assert sum(f"CREATE TABLE {table} (" in sql for sql in statements) == int(not populated)
@@ -287,7 +287,7 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
             if "SELECT" in sql and "schema_migrations" in sql:
                 events.append("protected" if self.in_transaction else "unprotected")
                 if self.in_transaction:
-                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 5
+                    assert super().execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 6
             return super().execute(sql, parameters)
 
         def close(self):
@@ -315,9 +315,9 @@ def test_qa006_pending_under_contention(tmp_path, monkeypatch):
         contender.result(timeout=6)
     assert events == [
         "attempt", "busy", "DDL", "writer closed", "acquired",
-        "protected", "protected", "protected", "protected", "protected", "contender closed",
+        "protected", "protected", "protected", "protected", "protected", "protected", "contender closed",
     ]
-    assert len(_migration_snapshot(db)["schema_migrations"]) == 5
+    assert len(_migration_snapshot(db)["schema_migrations"]) == 6
 
 
 @pytest.mark.parametrize("failure", ["sql", "version", "conflict", "timeout"])

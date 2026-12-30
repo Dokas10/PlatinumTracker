@@ -19,6 +19,7 @@ internal sealed interface Access {
 }
 
 internal interface AuthBackend {
+    val tracking: com.platinumtracker.app.tracking.TrackingData? get() = null
     val loadLibrary: (suspend (Access.Granted) -> LibraryState)? get() = null
     suspend fun end(grant: Access.Granted, delete: Boolean): Access.Locked = error("No account provider")
     suspend fun resolve(callback: String?): Access

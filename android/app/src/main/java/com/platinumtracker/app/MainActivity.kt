@@ -23,6 +23,10 @@ class MainActivity : ComponentActivity() {
             AuthGate(
                 access = auth.access.collectAsState().value,
                 library = auth.library,
+                tracking = auth.tracking,
+                home = auth.home,
+                homeAction = auth::homeAction,
+                requestTracking = auth::requestTracking,
                 mode = preferences.themeMode.collectAsState().value,
                 retry = { auth.resume() },
                 end = auth::end,

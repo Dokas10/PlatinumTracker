@@ -64,3 +64,7 @@ Stop dispatching at the 30-second deadline and retain completed results. The onl
 ## Decision history
 
 The previous accepted version required opt-in, disabled-by-default periodic WorkManager sync and specified an unscoped Library refresh followed by achievements for the owned pilot games; an explicit single-game request could also target a non-pilot game. This revision replaces those sync rules with user-triggered sync, the four-game achievement-support boundary, and explicit final run/item outcomes. Its timeout, retry, idempotency, lock, cooldown, and stale-data safeguards are retained and adapted. The prior text remains available in repository history.
+
+## D87–D91 — Phase 2B boundary
+
+[Mock Tracking](ADR-005-api-contract.md#tracking-list) never calls sync, even after addition or explicit reactivation. It neither simulates observations nor consumes cooldowns. Retained membership alone never authorizes provider access. This exception is limited to the synthetic slice. After M42-08 gates and separate approval, T02 and M42-06 still require a targeted refresh after persistence, eligibility at dispatch and the existing in-flight and deletion protections. Live reactivation encoding remains open.

@@ -20,11 +20,13 @@ internal class RoomLibraryCache(
     private val dao: () -> LibraryDao,
     private val obtain: (String) -> SecretKey = { AndroidKey(it).obtain() },
     private val revoke: (String) -> Unit = { AndroidKey(it).revoke() },
+    private val tracking: Boolean = false,
 ) : LibraryCache {
     private fun scope(account: PreferenceAccount): String {
-        val value = "library.v1.${account.environment.name}.${account.uuid}"
+        val namespace = if (tracking) "tracking" else "library"
+        val value = "$namespace.v1.${account.environment.name}.${account.uuid}"
         val id = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-        return "platinum.library." + Base64.getUrlEncoder().withoutPadding().encodeToString(id)
+        return "platinum.$namespace." + Base64.getUrlEncoder().withoutPadding().encodeToString(id)
     }
 
     override suspend fun read(account: PreferenceAccount): String? {

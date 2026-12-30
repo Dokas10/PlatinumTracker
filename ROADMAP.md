@@ -169,6 +169,142 @@ Scrolling 517 games in a software-rendered Debug emulator produced 87 janky fram
 
 M42-08 remains binding. Full Phase 2 requires A/B/C evidence, separate integration approval and the integration gate above. Defer real authentication, Library import, key and quota handling, provider performance and visibility assumptions, DLC evidence and live synchronization. Keep functional Tracking outside 2A until the remaining reactivation and synchronization contracts are resolved. Synthetic results cannot satisfy live acceptance.
 
+## Phase 2B — Synthetic Tracking (D87–D91)
+
+**Phase 2B accepted by the Product Owner and independent QA. All 30 manual criteria passed (18/18 for 2B.4 and 12/12 for 2B.5).** See the [decision record](docs/phase2b-synthetic-tracking.md) and [HTTP contract](docs/decisions/ADR-005-api-contract.md#tracking-list). This limited exception follows 2A and does not unlock full Phase 2. Use isolated mock identities and synthetic snapshots only. No Steam, sync, invented progress or offline changes.
+
+| Proposed milestone | Acceptance evidence |
+|---|---|
+| 2B.1 — Persistence | Versioned migration, uniqueness by UUID/game, durable global order and revision, restart and mandatory deletion recovery. Snapshot or support loss preserves state and occupied slots. |
+| 2B.2 — API | Authenticated conditional writes, fresh versus stale retries, five-slot contention and atomic manual exchange with rollback. Use additional supported fixtures only in tests. |
+| 2B.3 — Android data | Account-scoped cache and validator, offline reads only, explicit reconciliation, late-write protection, D86 logout and deletion. |
+| 2B.4 — Tracking and Library | Reuse the approved UI. Active, Paused and empty Archived tabs, manual selection at capacity, tab reorder and alphabetical Tracked intersection across all states. |
+| 2B.5 — Integration | Verify T07 pins, accessibility, both themes, multi-device races, unavailable Library management, account switching and no sync requests or fabricated achievements. |
+
+### 2B.2 — Local API evidence
+
+Authenticated FastAPI routes under `/api/v1/me/tracked-games` reuse the 2B.1 transaction.
+GET is read-only. Conditional PUT, DELETE and order changes return the collection ETag.
+The mock API reports synthetic provenance and never initiates sync.
+
+Local Python 3.14, disposable SQLite and HTTPS ASGI transport, no external traffic.
+From `backend`, `python -B -m pytest -q -p no:cacheprovider tests/test_tracking_api.py tests/test_tracking.py tests/test_library.py tests/test_auth_api.py` passed 205 tests.
+Coverage of behavior includes competing devices for the fifth slot, explicit exchange,
+rollback, replay, stale and foreign validators, lost eligibility, missing snapshots,
+session expiry, deletion, strict JSON and media types, and OpenAPI request schemas.
+Independent static QA found no blocking issues. Both follow-ups (OpenAPI and media
+type regressions) were addressed before the final run. No Android or live validation.
+
+### 2B.3 — Android Tracking data and lifecycle
+
+The mock Debug provider uses Retrofit and the existing session fence. The authenticated
+ViewModel exposes a StateFlow without adding a screen. Reuse Room v2 encrypted blocks
+with a distinct Tracking namespace, key and authenticated scope per environment and
+UUID. No schema change is needed. A single Room transaction replaces the complete
+synthetic GET and its strong ETag. D86 cleanup attempts both caches before removing
+the marker. Logout, expiry and account changes lock the observable state.
+
+Keep the last valid list readable offline until local session expiry. Never enqueue
+changes. Send the reviewed If-Match once. Reconcile a partial response, 412 or uncertain
+outcome by GET only. If reconciliation fails, keep the old pair read-only until a
+valid GET and fresh intent. Never transfer write eligibility across sessions.
+
+Local evidence: 47 targeted JVM tests passed (TrackingRepository, AuthViewModel,
+MockLogin and LibraryRepository), plus four instrumented TrackerDatabase and
+LibraryCache tests on an isolated emulator. Verified v1 to v2 migration, preserved
+health and Library data, encrypted scope separation, rollback and database reopen.
+Debug and Release assembled offline with a disposable Debug CA. Retrofit requests
+were intercepted locally. No live backend or provider was contacted. Restart evidence
+covers repository reconstruction and Room reopen, not OS process termination.
+Independent QA approved after the failed-reconciliation write guard was added.
+
+### 2B.4 — Tracking interface and visual acceptance
+
+The authenticated shell now shares the 2B.3 StateFlow across Library and Tracking.
+Use Track on a supported Library card or its detail screen. Manage moves a journey
+within its tab or opens a non-destructive removal confirmation. The global list
+retains the other tabs' positions. No synthetic achievement or completion values
+are rendered. Archived stays empty without verified evidence.
+
+Local evidence: 18 targeted JVM tests (TrackingScreen, LibraryScreen, TrackingRepository,
+AuthViewModel) and three instrumented tests passed on an isolated emulator.
+Run LibraryHttpsTest with both libraryHttps=true and trackingUi=true using the
+disposable loopback fixture described in 2A.5. The test binds a mock grant and the
+516-game response to AuthGate and exercises actual Compose controls, AuthViewModel,
+Retrofit, encrypted Room and FastAPI over verified HTTPS. It checks additions, order,
+pause, resume, empty archive, removal, filtering and the final server membership.
+LibraryUiTest covers the existing Library flows plus explicit full-capacity selection,
+offline controls, conflict and error presentation with injected states. The six-game
+case is test-only. It does not extend the pilot catalog or exercise a live sixth game.
+
+#### Product Owner checklist — approved (18/18 criteria, grouped below)
+
+- [x] In Mystic Neon and Crimson Gold, check card artwork, legible actions, outlines,
+      capacity and tab selection. Repeat with System, large text and landscape.
+- [x] Search Library and track two supported games. Confirm unsupported entries have
+      no Track action. Tracked remains alphabetical and includes paused entries.
+- [x] Move a game up and down under Manage. Pause it, inspect Paused and resume it.
+      Confirm the active count and empty Archived explanation without invented progress.
+- [x] Cancel removal, then confirm it. Verify the Library entry remains and can be added again.
+- [x] Check read-only offline content, loading, retry and version-conflict messages.
+      Check TalkBack labels, focus, selected tabs and 48 dp targets. Use only test fixtures
+      to check the five-slot chooser and verify cancellation leaves the list unchanged.
+
+### 2B.5 — Home and Game Detail integration
+
+T07 selects the active pin, last active game viewed, most recently added active
+game, then the start prompt. The display order does not determine recency. Equal
+addition timestamps use App ID as a deterministic tie-breaker. Local DataStore
+preferences are scoped by environment and UUID and reference the membership by
+App ID and addition timestamp. Pause and archive skip the pin without erasing it.
+A confirmed removal clears matching selections before reconciliation. An updated
+collection also reconciles remote removals. A retained game missing from Library
+remains manageable from Tracking even when its detail is unavailable.
+
+**Consolidated local validation against the 2A baseline at 523720b — 464 tests passed**
+
+- Backend: 351 passed. CI-equivalent pytest-cov branch measurement and the official
+  checker passed lines 1358/1379 (98.48%), branches 293/304 (96.38%) and combined
+  1651/1683 (98.10%). Coverage tools ran from a temporary directory.
+- Android: Gradle test ran 100 JVM tests. All passed. Debug and Release assembled.
+  All 13 instrumented tests passed on isolated API 37 with a disposable TLS root,
+  loopback FastAPI, temporary SQLite, libraryHttps=true and trackingUi=true.
+  Two authenticated clients for one mock account raced the same version. One
+  received 200, the other 412, with one resulting membership. Account switching,
+  logout, confirmed deletion and isolation were exercised without a provider.
+- Separate Android process-death runs used LibraryHttpsTest with trackingDeath=seed,
+  interrupt and recover. The host verified each PID disappeared after force-stop.
+  With loopback disconnected, the next process opened the 516-game cache, Tracking
+  and pin offline. A second stop after the D86 marker and before cache deletion
+  was followed by completed cleanup and signed-out access. Repeating with
+  removePin=true confirmed a real DELETE 204 followed by an interrupted GET did
+  not restore the removed pin or last visit after restart. The previous pair
+  remains read-only until reconciliation. The original D86 pre-barrier risk remains.
+- Independent QA approved the T07 fixes for removal and in-detail reactivation.
+  Added the suggested DataStore restart regression. Delayed preference emissions
+  cannot overwrite a newer local selection. No CI or physical-device result is claimed.
+
+| Library scrolling, 517 games | Janky frames | Median | p95 |
+|---|---:|---:|---:|
+| 2A recorded reference | 87/252 (34.52%) | 38 ms | 61 ms |
+| 2B Debug emulator | 49/206 (23.79%) | 34 ms | 57 ms |
+
+The 2B sample used LibraryUiTest in Dark inspection mode, software rendering,
+eight swipes and Android gfxinfo. This measures the synthetic Library grid, not
+network latency. Different frame counts and uncontrolled emulator load limit the
+comparison. Visible stutter remains possible. Real Steam integration stays gated.
+
+#### Complementary Product Owner checklist — approved (12/12 criteria, grouped below)
+
+- [x] Check the empty Home prompt, add two games and reorder them. The newest
+      remains featured until another active detail is viewed or a pin is chosen.
+- [x] Pin a game, open another, pause the pin and resume it from Game Detail.
+      Verify the restored priority, then unpin and check the last active visit.
+- [x] Remove the pinned game and add it again. Confirm the old pin does not return.
+      Check offline reopening, account switching and return navigation.
+- [x] Check Dark, Light, System, large text, landscape, TalkBack focus, labels
+      and announcements. Confirm there is no invented progress or Steam action.
+
 ## Phase 2 — Library and Tracking (T01, M42-06)
 **Goal:** display the accessible Steam Library and manage Tracking.
 - Wire Home, Library, Tracking and Profile with manual dependency injection. Use T07 Home priorities and test pin retention during pause/archive and clearing on removal.
